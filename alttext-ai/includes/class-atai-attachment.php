@@ -1242,7 +1242,8 @@ SQL;
     $require_edit_permission = ! empty( $options['require_edit_permission'] );
     unset( $options['require_edit_permission'] );
 
-    if ( ! ATAI_Utility::has_wpml() ) {
+    // polylang's wpml compat layer also satisfies has_wpml(); process_polylang_translations() owns those sites
+    if ( ! ATAI_Utility::has_wpml() || ATAI_Utility::has_polylang() ) {
       return $results;
     }
 

@@ -1,5 +1,8 @@
 *** AltText.ai Changelog ***
 
+2026-10-22 - version 1.10.46
+* Improved: Alt text generation for translated images on Polylang sites is more efficient.
+
 2026-10-05 - version 1.10.45
 * Added: wp alttext generate --wc-products and --wc-only-featured match the Bulk Generate WooCommerce filters.
 
