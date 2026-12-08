@@ -15,7 +15,7 @@
  * Plugin Name:       AltText.ai
  * Plugin URI:        https://alttext.ai/product
  * Description:       Automatically generate image alt text with AltText.ai.
- * Version:           1.10.46
+ * Version:           1.11.1
  * Author:            AltText.ai
  * Author URI:        https://alttext.ai
  * License:           GPL-2.0+
@@ -23,10 +23,10 @@
  * Text Domain:       alttext-ai
  * Domain Path:       /languages
  * Requires PHP:      7.4
- * Requires at least: 4.7
- * Tested up to:      7.1
+ * Requires at least: 6.0
+ * Tested up to:      7.2
  * WC requires at least: 3.3
- * WC tested up to:   11.1.0
+ * WC tested up to:   11.3.1
  */
 
 // If this file is called directly, abort.
@@ -37,7 +37,7 @@ if ( ! defined( 'WPINC' ) ) {
 /**
  * Current plugin version.
  */
-define( 'ATAI_VERSION', '1.10.46' );
+define( 'ATAI_VERSION', '1.11.1' );
 
 /**
  * Constant to save the value of the plugin path.
@@ -70,18 +70,18 @@ if ( ! defined( 'ATAI_CSV_LINE_LENGTH' ) ) {
  * The code that runs during plugin activation.
  * This action is documented in includes/class-atai-activator.php
  */
-function activate_atai() {
+function activate_atai( $network_wide = false ) {
 	require_once plugin_dir_path( __FILE__ ) . 'includes/class-atai-activator.php';
-	ATAI_Activator::activate();
+	ATAI_Activator::activate( $network_wide );
 }
 
 /**
  * The code that runs during plugin deactivation.
  * This action is documented in includes/class-atai-deactivator.php
  */
-function deactivate_atai() {
+function deactivate_atai( $network_wide = false ) {
 	require_once plugin_dir_path( __FILE__ ) . 'includes/class-atai-deactivator.php';
-	ATAI_Deactivator::deactivate();
+	ATAI_Deactivator::deactivate( $network_wide );
 }
 
 register_activation_hook( __FILE__, 'activate_atai' );

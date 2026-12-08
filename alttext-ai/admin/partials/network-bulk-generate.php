@@ -22,7 +22,7 @@ if ( ! defined( 'WPINC' ) ) {
   <h1><?php echo esc_html( get_admin_page_title() ); ?></h1>
 
   <div class="atai-network-settings-container">
-    <div class="atai-card mb-8">
+    <div class="atai-card atai-mb-8">
       <div class="atai-card-header">
         <h2 class="atai-card-title"><?php esc_html_e( 'Network Image Statistics', 'alttext-ai' ); ?></h2>
         <p class="atai-card-description"><?php esc_html_e( 'Alt text status across all sites in your network.', 'alttext-ai' ); ?></p>
@@ -34,7 +34,7 @@ if ( ! defined( 'WPINC' ) ) {
         </div>
 
         <table id="atai-network-stats-table" class="wp-list-table widefat fixed striped" style="display: none;">
-          <caption class="sr-only"><?php esc_html_e( 'Network site image statistics', 'alttext-ai' ); ?></caption>
+          <caption class="atai-sr-only"><?php esc_html_e( 'Network site image statistics', 'alttext-ai' ); ?></caption>
           <thead>
             <tr>
               <th class="check-column"><input type="checkbox" id="atai-select-all" aria-label="<?php esc_attr_e( 'Select all sites', 'alttext-ai' ); ?>" /></th>
@@ -63,7 +63,7 @@ if ( ! defined( 'WPINC' ) ) {
       </div>
     </div>
 
-    <div class="atai-card mb-8" id="atai-network-progress-card" style="display: none;">
+    <div class="atai-card atai-mb-8" id="atai-network-progress-card" style="display: none;">
       <div class="atai-card-header">
         <h2 class="atai-card-title"><?php esc_html_e( 'Processing Progress', 'alttext-ai' ); ?></h2>
       </div>

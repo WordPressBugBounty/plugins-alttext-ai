@@ -1,426 +1,6 @@
 (function () {
   'use strict';
   const { __ } = wp.i18n;
-  window.atai = window.atai || { 
-    postsPerPage: 1, 
-    lastPostId: 0, 
-    intervals: {}, 
-    redirectUrl: '', 
-    isProcessing: false, 
-    retryCount: 0, 
-    maxRetries: 2,
-    progressCurrent: 0,
-    progressSuccessful: 0,
-    progressSkipped: 0,
-    progressMax: 0
-  };
-  
-  // Utility function to ensure progress state consistency
-  window.atai.validateProgressState = function() {
-    this.progressCurrent = isNaN(this.progressCurrent) ? 0 : Math.max(0, parseInt(this.progressCurrent, 10));
-    this.progressSuccessful = isNaN(this.progressSuccessful) ? 0 : Math.max(0, parseInt(this.progressSuccessful, 10));
-    this.progressSkipped = isNaN(this.progressSkipped) ? 0 : Math.max(0, parseInt(this.progressSkipped, 10));
-    this.progressMax = isNaN(this.progressMax) ? 100 : Math.max(1, parseInt(this.progressMax, 10));
-    this.lastPostId = isNaN(this.lastPostId) ? 0 : Math.max(0, parseInt(this.lastPostId, 10));
-    this.retryCount = isNaN(this.retryCount) ? 0 : Math.max(0, parseInt(this.retryCount, 10));
-  };
-
-  /**
-   * Safely calculates percentage, preventing NaN and infinity.
-   * @param {number} current - Current progress value
-   * @param {number} max - Maximum progress value
-   * @returns {number} Percentage (0-100), or 0 if calculation invalid
-   */
-  window.atai.safePercentage = function(current, max) {
-    const curr = parseInt(current, 10);
-    const total = parseInt(max, 10);
-
-    // Guard against invalid inputs
-    if (isNaN(curr) || isNaN(total) || total <= 0) {
-      return 0;
-    }
-
-    const percentage = (curr * 100) / total;
-
-    // Clamp to valid range
-    return Math.min(100, Math.max(0, percentage));
-  };
-
-  // Single function to manage Start Over button visibility
-  window.atai.updateStartOverButtonVisibility = function() {
-    const staticStartOverButton = jQuery('#atai-static-start-over-button');
-    const hasSession = localStorage.getItem('atai_bulk_progress') || this.isContinuation;
-    const isProcessing = this.isProcessing;
-    
-    // During bulk processing, hide the button even if processing state fluctuates between batches
-    const isBulkRunning = hasSession && this.progressCurrent > 0 && isProcessing;
-    
-    // Only show static Start Over button if there's a session AND not actively processing
-    if (isBulkRunning || !hasSession) {
-      staticStartOverButton.hide();
-    } else {
-      staticStartOverButton.show();
-    }
-  };
-
-  // UI state management for processing
-  window.atai.setProcessingState = function(isProcessing) {
-    this.isProcessing = isProcessing;
-  };
-
-  // Memory cleanup function
-  window.atai.cleanup = function() {
-    // Clear intervals to prevent memory leaks
-    if (this.intervals && typeof this.intervals === 'object') {
-      Object.values(this.intervals).forEach(intervalId => {
-        if (intervalId) clearInterval(intervalId);
-      });
-      this.intervals = {};
-    }
-    
-    // Clear large objects
-    if (this.errorHistory && this.errorHistory.length > 3) {
-      this.errorHistory = this.errorHistory.slice(-3);
-    }
-    
-    // Reset processing state and UI
-    this.setProcessingState(false);
-  };
-  
-  // Utility functions for button visibility management
-  window.atai.hideButtons = function() {
-    jQuery('[data-bulk-generate-start]').addClass('atai-hidden');
-  };
-  
-  window.atai.showButtons = function() {
-    jQuery('[data-bulk-generate-start]').removeClass('atai-hidden');
-  };
-  
-  // Check if current URL parameters conflict with saved recovery session
-  function hasUrlParameterConflicts(progress) {
-    const urlParams = new URLSearchParams(window.location.search);
-    
-    // Check for bulk-select mode conflicts
-    const currentAction = urlParams.get('atai_action');
-    const currentBatchId = urlParams.get('atai_batch_id');
-    const isBulkSelectUrl = currentAction === 'bulk-select-generate';
-    const isBulkSelectSession = progress.mode === 'bulk-select';
-    
-    
-    // If URL is bulk-select but session is not, or vice versa, it's a conflict
-    if (isBulkSelectUrl !== isBulkSelectSession) {
-      return true;
-    }
-    
-    // If both are bulk-select but batch IDs don't match, it's a conflict
-    if (isBulkSelectUrl && isBulkSelectSession) {
-      if (currentBatchId && progress.batchId && currentBatchId !== progress.batchId) {
-        return true;
-      }
-    }
-    
-    // Check each setting that could be changed via URL parameters (for normal mode)
-    if (!isBulkSelectUrl) {
-      if (urlParams.get('atai_mode') === 'all' && progress.mode !== 'all') return true;
-      if (urlParams.get('atai_attached') === '1' && progress.onlyAttached !== '1') return true;
-      if (urlParams.get('atai_attached') === '0' && progress.onlyAttached === '1') return true;
-      if (urlParams.get('atai_only_new') === '1' && progress.onlyNew !== '1') return true;
-      if (urlParams.get('atai_only_new') === '0' && progress.onlyNew === '1') return true;
-      if (urlParams.get('atai_wc_products') === '1' && progress.wcProducts !== '1') return true;
-      if (urlParams.get('atai_wc_products') === '0' && progress.wcProducts === '1') return true;
-      if (urlParams.get('atai_wc_only_featured') === '1' && progress.wcOnlyFeatured !== '1') return true;
-      if (urlParams.get('atai_wc_only_featured') === '0' && progress.wcOnlyFeatured === '1') return true;
-    }
-    
-    return false;
-  }
-
-
-  // Consolidated session recovery function - runs on DOM ready
-  function handleSessionRecovery() {
-    try {
-      const savedProgress = localStorage.getItem('atai_bulk_progress');
-      
-      
-      if (!savedProgress) {
-        window.atai.updateStartOverButtonVisibility();
-        return;
-      }
-      
-      const progress = JSON.parse(savedProgress);
-      
-      // Check if URL parameters conflict with saved session
-      if (hasUrlParameterConflicts(progress)) {
-        // Special handling for bulk-select sessions on wrong page
-        if (progress.mode === 'bulk-select' && progress.batchId) {
-          // Show helpful message instead of just clearing
-          const bulkSelectUrl = 'admin.php?page=atai-bulk-generate&atai_action=bulk-select-generate&atai_batch_id=' + progress.batchId;
-          
-          const banner = jQuery(`
-            <div class="border bg-gray-900/5 p-px rounded-lg mb-6 atai-bulk-select-notice">
-              <div class="overflow-hidden rounded-lg bg-white">
-                <div class="border-b border-gray-200 bg-white px-4 pt-5 pb-2 sm:px-6">
-                  <h3 class="text-base font-semibold text-gray-900 my-0">Unfinished Bulk Selection</h3>
-                </div>
-                <div class="px-4 pb-4 sm:px-6">
-                  <p class="text-sm text-gray-700 mb-0">
-                    You have an unfinished bulk generation session from the Media Library with <strong>${progress.progressCurrent || 0} of ${progress.progressMax || 0} images processed</strong>.
-                  </p>
-                  <div class="mt-4 flex gap-3">
-                    <a href="${bulkSelectUrl}" class="atai-button blue no-underline">
-                      Continue Processing
-                    </a>
-                    <button type="button" class="atai-button black" onclick="localStorage.removeItem('atai_bulk_progress'); localStorage.removeItem('atai_error_history'); jQuery('.atai-bulk-select-notice').remove();">
-                      Discard Session
-                    </button>
-                  </div>
-                </div>
-              </div>
-            </div>
-          `);
-          
-          jQuery('#bulk-generate-form').prepend(banner);
-          
-          return;
-        }
-        
-        localStorage.removeItem('atai_bulk_progress');
-        localStorage.removeItem('atai_error_history');
-        window.atai.updateStartOverButtonVisibility();
-        return;
-      }
-      
-      // Set session state
-      window.atai.lastPostId = progress.lastPostId || 0;
-      window.atai.hasRecoveredSession = true;
-      window.atai.isContinuation = true;
-      
-      // Restore processing settings
-      if (progress.mode) window.atai.bulkGenerateMode = progress.mode;
-      if (progress.batchId) window.atai.bulkGenerateBatchId = progress.batchId;
-      if (progress.onlyAttached) window.atai.bulkGenerateOnlyAttached = progress.onlyAttached;
-      if (progress.onlyNew) window.atai.bulkGenerateOnlyNew = progress.onlyNew;
-      if (progress.wcProducts) window.atai.bulkGenerateWCProducts = progress.wcProducts;
-      if (progress.wcOnlyFeatured) window.atai.bulkGenerateWCOnlyFeatured = progress.wcOnlyFeatured;
-      if (progress.keywords) window.atai.bulkGenerateKeywords = progress.keywords;
-      if (progress.negativeKeywords) window.atai.bulkGenerateNegativeKeywords = progress.negativeKeywords;
-      
-      // Restore progress state with defensive defaults
-      window.atai.progressCurrent = Math.max(0, parseInt(progress.progressCurrent, 10) || 0);
-      window.atai.progressSuccessful = Math.max(0, parseInt(progress.progressSuccessful, 10) || 0);
-      window.atai.progressSkipped = Math.max(0, parseInt(progress.progressSkipped, 10) || 0);
-      window.atai.progressMax = Math.max(1, parseInt(progress.progressMax, 10) || 0);
-
-      // If progressMax is still invalid, try to get it from the DOM
-      if (window.atai.progressMax <= 1) {
-        const maxFromDOM = jQuery('[data-bulk-generate-progress-bar]').data('max');
-        if (maxFromDOM && maxFromDOM > 0) {
-          window.atai.progressMax = Math.max(1, parseInt(maxFromDOM, 10));
-        }
-      }
-      
-      // Restore form settings
-      if (progress.mode === 'all') {
-        jQuery('[data-bulk-generate-mode-all]').prop('checked', true);
-      }
-      if (progress.onlyAttached === '1') {
-        jQuery('[data-bulk-generate-only-attached]').prop('checked', true);
-      }
-      if (progress.onlyNew === '1') {
-        jQuery('[data-bulk-generate-only-new]').prop('checked', true);
-      }
-      if (progress.wcProducts === '1') {
-        jQuery('[data-bulk-generate-wc-products]').prop('checked', true);
-      }
-      if (progress.wcOnlyFeatured === '1') {
-        jQuery('[data-bulk-generate-wc-only-featured]').prop('checked', true);
-      }
-      if (progress.keywords && progress.keywords.length > 0) {
-        jQuery('[data-bulk-generate-keywords]').val(progress.keywords.join(', '));
-      }
-      if (progress.negativeKeywords && progress.negativeKeywords.length > 0) {
-        jQuery('[data-bulk-generate-negative-keywords]').val(progress.negativeKeywords.join(', '));
-      }
-      
-      // Update button text and enable it
-      const buttonEl = jQuery('[data-bulk-generate-start]');
-      if (buttonEl.length) {
-        const processed = progress.progressCurrent || 0;
-        const total = progress.progressMax || 0;
-        const remaining = Math.max(0, total - processed);
-        
-        if (remaining > 0) {
-          const newText = __('Continue: %d remaining images', 'alttext-ai').replace('%d', remaining);
-          buttonEl.text(newText);
-          
-          // Enable the button
-          buttonEl
-            .prop('disabled', false)
-            .removeAttr('disabled')
-            .removeClass('disabled')
-            .addClass('blue')
-            .removeAttr('style');
-        }
-      }
-      
-      // Show recovery notification banner
-      jQuery('.atai-recovery-banner').remove();
-      showRecoveryNotification(progress);
-      
-      // Update progress display elements
-      if (window.atai.progressMaxEl && window.atai.progressMaxEl.length) {
-        window.atai.progressMaxEl.text(window.atai.progressMax);
-      }
-      if (window.atai.progressCurrentEl && window.atai.progressCurrentEl.length) {
-        window.atai.progressCurrentEl.text(window.atai.progressCurrent);
-      }
-      if (window.atai.progressSuccessfulEl && window.atai.progressSuccessfulEl.length) {
-        window.atai.progressSuccessfulEl.text(window.atai.progressSuccessful);
-      }
-      
-      // Update Start Over button visibility
-      window.atai.updateStartOverButtonVisibility();
-      
-    } catch (e) {
-      // If localStorage is corrupted, clear it
-      localStorage.removeItem('atai_bulk_progress');
-      localStorage.removeItem('atai_error_history');
-      window.atai.updateStartOverButtonVisibility();
-    }
-  }
-
-  // Initialize session recovery when DOM is ready
-  jQuery(document).ready(function() {
-    // Initialize DOM element references first so they're available during session recovery
-    window.atai.progressBarEl = jQuery('[data-bulk-generate-progress-bar]');
-    window.atai.progressMaxEl = jQuery('[data-bulk-generate-progress-max]');
-    window.atai.progressCurrentEl = jQuery('[data-bulk-generate-progress-current]');
-    window.atai.progressSuccessfulEl = jQuery('[data-bulk-generate-progress-successful]');
-    
-    // Then handle session recovery
-    handleSessionRecovery();
-  });
-  
-  function showRecoveryNotification(progress) {
-    // Prevent multiple banners
-    if (window.atai.recoveryBannerShown) {
-      return;
-    }
-    window.atai.recoveryBannerShown = true;
-    
-    const timeSince = Math.round((Date.now() - progress.timestamp) / 1000 / 60); // minutes
-    const baseMessage = timeSince < 5 
-      ? __('Previous bulk processing session found. The form has been restored to continue where you left off.', 'alttext-ai')
-      : __('Previous bulk processing session found from %d minutes ago. The form has been restored to continue where you left off.', 'alttext-ai').replace('%d', timeSince);
-    
-    const resumeMessage = progress.lastPostId > 0 
-      ? __(' Processing will resume after image ID %d.', 'alttext-ai').replace('%d', progress.lastPostId)
-      : '';
-    
-    const message = baseMessage + resumeMessage;
-    
-    // Create a clean notification banner with Start Over button
-    const banner = jQuery(`
-      <div class="border bg-gray-900/5 p-px rounded-lg mb-6 atai-recovery-banner">
-        <div class="overflow-hidden rounded-lg bg-white">
-          <div class="border-b border-gray-200 bg-white px-4 pt-5 pb-2 sm:px-6">
-            <h3 class="text-base font-semibold text-gray-900 my-0">Previous Bulk Processing Session Found</h3>
-          </div>
-          <div class="px-4 pb-4 sm:px-6">
-            <p class="text-sm text-gray-700 mb-0">
-              ${message}
-            </p>
-            <div class="mt-4 flex gap-3">
-              <button type="button" class="atai-button blue" data-bulk-generate-start>
-                Continue Processing
-              </button>
-              <button type="button" class="atai-button black" id="atai-banner-start-over-button">
-                ${__('Start Over', 'alttext-ai')}
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
-    `);
-    
-    // Insert banner at the top of the bulk generate form
-    jQuery('#bulk-generate-form').prepend(banner);
-    
-    // Handle Start Over button click using document delegation for dynamic content
-    jQuery(document).on('click', '.atai-recovery-banner #atai-banner-start-over-button', function() {
-      try {
-        localStorage.removeItem('atai_bulk_progress');
-        localStorage.removeItem('atai_error_history');
-        
-        // Complete memory cleanup
-        window.atai.cleanup();
-        
-        // Reset all window.atai state
-        window.atai.lastPostId = 0;
-        window.atai.hasRecoveredSession = false;
-        window.atai.isContinuation = false;
-        window.atai.progressCurrent = 0;
-        window.atai.progressSuccessful = 0;
-        window.atai.progressSkipped = 0;
-        window.atai.retryCount = 0;
-        
-        // Reset processing UI state
-        window.atai.setProcessingState(false);
-        
-        // Remove the recovery banner
-        jQuery('.atai-recovery-banner').remove();
-        
-        // Restore original button text
-        const buttonEl = jQuery('[data-bulk-generate-start]');
-        if (buttonEl.length) {
-          const defaultText = buttonEl.data('default-text') || __('Generate Alt Text', 'alttext-ai');
-          buttonEl.text(defaultText);
-          buttonEl.removeClass('disabled').prop('disabled', false);
-          
-          // Ensure button styling is also reset
-          buttonEl.css({
-            'background-color': '',
-            'color': '',
-            'border-color': ''
-          });
-        }
-      } catch (e) {
-        console.error('AltText.ai: Error clearing recovery session:', e);
-      }
-    });
-    
-    // Handle dismiss button (WordPress standard) - clear localStorage when dismissed
-    banner.on('click', '.notice-dismiss', function() {
-      try {
-        localStorage.removeItem('atai_bulk_progress');
-        
-        // Reset continuation flag so main button works normally
-        window.atai.lastPostId = 0;
-        window.atai.hasRecoveredSession = false;
-        window.atai.isContinuation = false;
-        window.atai.progressCurrent = 0;
-        window.atai.progressSuccessful = 0;
-        window.atai.retryCount = 0;
-        
-        // Restore original button text
-        const buttonEl = jQuery('[data-bulk-generate-start]');
-        if (buttonEl.length) {
-          // Restore original button text based on image count
-          const imageCount = buttonEl.closest('.wrap').find('[data-bulk-generate-progress-bar]').data('max') || 0;
-          if (imageCount > 0) {
-            const originalText = imageCount === 1 
-              ? __('Generate Alt Text for %d Image', 'alttext-ai').replace('%d', imageCount)
-              : __('Generate Alt Text for %d Images', 'alttext-ai').replace('%d', imageCount);
-            buttonEl.text(originalText);
-          }
-        }
-      } catch (e) {
-        // Ignore localStorage errors
-      }
-      banner.remove();
-    });
-  }
-  
   function isPostDirty() {
     try {
       // Check for Gutenberg
@@ -514,320 +94,6 @@
     });
   }
 
-  function bulkGenerateAJAX() {
-    if (window.atai.isProcessing) {
-      return;
-    }
-    window.atai.setProcessingState(true);
-    
-    // Hide Start Over button for entire bulk operation
-    jQuery('#atai-static-start-over-button').hide();
-    
-    
-    jQuery.ajax({
-      type: 'post',
-      dataType: 'json',
-      data: {
-        action: 'atai_bulk_generate',
-        security: wp_atai.security_bulk_generate,
-        posts_per_page: window.atai.postsPerPage,
-        last_post_id: window.atai.lastPostId,
-        keywords: window.atai.bulkGenerateKeywords,
-        negativeKeywords: window.atai.bulkGenerateNegativeKeywords,
-        mode: window.atai.bulkGenerateMode,
-        onlyAttached: window.atai.bulkGenerateOnlyAttached,
-        onlyNew: window.atai.bulkGenerateOnlyNew,
-        wcProducts: window.atai.bulkGenerateWCProducts,
-        wcOnlyFeatured: window.atai.bulkGenerateWCOnlyFeatured,
-        batchId: window.atai.bulkGenerateBatchId,
-      },
-      url: wp_atai.ajax_url,
-      success: function (response) {
-        try {
-          // Check for URL access error - stop and show clear error message
-          if (response.action_required === 'url_access_fix') {
-            showUrlAccessErrorNotification(response.message);
-            return;
-          }
-
-          // Reset retry count on successful response (after server comes back up)
-          window.atai.retryCount = 0;
-          
-          // Validate state before processing
-          window.atai.validateProgressState();
-          
-          // Update progress heading if it was showing retry message
-          if (window.atai.progressHeading.length) {
-            const currentHeading = window.atai.progressHeading.text();
-            if (currentHeading.includes('Retrying') || currentHeading.includes('Server error')) {
-              window.atai.progressHeading.text(__('Processing images...', 'alttext-ai'));
-            }
-          }
-          
-          // Ensure progress values are initialized before adding
-          window.atai.progressCurrent = (window.atai.progressCurrent || 0) + (response.process_count || 0);
-          window.atai.progressSuccessful = (window.atai.progressSuccessful || 0) + (response.success_count || 0);
-          
-          
-          // Handle skipped images count if present
-          if (typeof response.skipped_count !== 'undefined') {
-            window.atai.progressSkipped = (window.atai.progressSkipped || 0) + response.skipped_count;
-            if (window.atai.progressSkippedEl) {
-              window.atai.progressSkippedEl.text(window.atai.progressSkipped);
-            }
-          }
-          
-          window.atai.lastPostId = response.last_post_id;
-  
-          if (window.atai.progressBarEl.length) {
-            window.atai.progressBarEl.data('current', window.atai.progressCurrent);
-          }
-          if (window.atai.progressLastPostId.length) {
-            window.atai.progressLastPostId.text(window.atai.lastPostId);
-          }
-          
-          
-          // Save progress to localStorage with all processing settings
-          try {
-            const progress = {
-              lastPostId: window.atai.lastPostId,
-              timestamp: Date.now(),
-              // Save all processing settings to ensure continuation uses same parameters
-              mode: window.atai.bulkGenerateMode,
-              batchId: window.atai.bulkGenerateBatchId,
-              onlyAttached: window.atai.bulkGenerateOnlyAttached,
-              onlyNew: window.atai.bulkGenerateOnlyNew,
-              wcProducts: window.atai.bulkGenerateWCProducts,
-              wcOnlyFeatured: window.atai.bulkGenerateWCOnlyFeatured,
-              keywords: window.atai.bulkGenerateKeywords,
-              negativeKeywords: window.atai.bulkGenerateNegativeKeywords,
-              // Save complete progress bar state
-              progressCurrent: window.atai.progressCurrent,
-              progressSuccessful: window.atai.progressSuccessful,
-              progressMax: window.atai.progressMax,
-              progressSkipped: window.atai.progressSkipped || 0
-            };
-            localStorage.setItem('atai_bulk_progress', JSON.stringify(progress));
-          } catch (e) {
-            // Ignore localStorage errors
-          }
-          if (window.atai.progressCurrentEl.length) {
-            window.atai.progressCurrentEl.text(window.atai.progressCurrent);
-          }
-          if (window.atai.progressSuccessfulEl.length) {
-            window.atai.progressSuccessfulEl.text(window.atai.progressSuccessful);
-          }
-  
-          const percentage = window.atai.safePercentage(
-            window.atai.progressCurrent,
-            window.atai.progressMax
-          );
-          if (window.atai.progressBarEl.length) {
-            window.atai.progressBarEl.css('width', percentage + '%');
-          }
-          if (window.atai.progressPercent.length) {
-            window.atai.progressPercent.text(Math.round(percentage) + '%');
-          }
-  
-          if (response.recursive) {
-            // Reset retry count on successful batch
-            window.atai.retryCount = 0;
-            // Reset flag before recursive call to allow next batch
-            window.atai.setProcessingState(false);
-            setTimeout(() => {
-              bulkGenerateAJAX();
-            }, 100);
-          } else {
-            // Reset retry count on completion
-            window.atai.retryCount = 0;
-            window.atai.setProcessingState(false);
-            
-            // Show Start Over button only if there's still a session to clear
-            if (localStorage.getItem('atai_bulk_progress')) {
-              jQuery('#atai-static-start-over-button').show();
-            }
-            
-            if (window.atai.progressButtonCancel.length) {
-              window.atai.progressButtonCancel.hide();
-            }
-            if (window.atai.progressBarWrapper.length) {
-              window.atai.progressBarWrapper.hide();
-            }
-            if (window.atai.progressButtonFinished.length) {
-              window.atai.progressButtonFinished.show();
-            }
-            if (window.atai.progressHeading.length) {
-              window.atai.progressHeading.text(response.message || __('Update complete!', 'alttext-ai'));
-            }
-            
-            // Clean up processing animations when complete
-            jQuery('[data-bulk-generate-progress-bar]').removeClass('atai-progress-pulse');
-            // Show subtitle with skip reasons if available
-            const progressSubtitle = jQuery('[data-bulk-generate-progress-subtitle]');
-            if (progressSubtitle.length) {
-              let subtitleText = response.subtitle && response.subtitle.trim() ? response.subtitle : '';
-              
-              // Add URL access errors to skip reasons if any occurred
-              if (window.atai.urlAccessErrorCount > 0) {
-                const urlErrorText = window.atai.urlAccessErrorCount === 1 
-                  ? '1 URL access failure' 
-                  : `${window.atai.urlAccessErrorCount} URL access failures`;
-                
-                const settingsUrl = `${wp_atai.settings_page_url}#atai_error_logs_container`;
-                const urlErrorWithLink = `${urlErrorText} (<a href="${settingsUrl}" target="_blank" style="color: inherit; text-decoration: underline;">see error logs for details</a>)`;
-                
-                if (subtitleText) {
-                  subtitleText += `, ${urlErrorWithLink}`;
-                } else {
-                  subtitleText = `Skip reasons: ${urlErrorWithLink}`;
-                }
-              }
-              
-              if (subtitleText) {
-                progressSubtitle.attr('data-skipped', '').find('span').html(subtitleText);
-                progressSubtitle.show();
-              } else {
-                progressSubtitle.hide();
-              }
-            }
-            window.atai.redirectUrl = response?.redirect_url;
-            
-            // Clear progress from localStorage when complete
-            try {
-              localStorage.removeItem('atai_bulk_progress');
-            } catch (e) {
-              // Ignore localStorage errors
-            }
-          }
-        } catch (error) {
-          console.error("bulkGenerateAJAX error:", error);
-          handleBulkGenerationError(error);
-        }
-      },
-      error: function (response) {
-        try {
-          const error = new Error('AJAX request failed during bulk generation');
-          console.error("bulkGenerateAJAX AJAX failed:", error.message);
-          handleBulkGenerationError(error, response);
-        } catch (e) {
-          // Fallback if console.error fails
-          const error = new Error('AJAX request failed during bulk generation');
-          handleBulkGenerationError(error, response);
-        }
-      }
-    });
-  }
-
-  function handleBulkGenerationError(error, response) {
-    // Check if this is a retryable server error - be more aggressive about retrying
-    const isServerError = response && (response.status >= 500 || response.status === 0 || response.status === 408 || response.status === 405 || response.status === 502 || response.status === 503 || response.status === 504);
-    const hasTimeoutError = error.message.includes('timeout') || error.message.includes('network') || error.message.includes('failed');
-    const isAjaxFailure = error.message.includes('AJAX request failed');
-    const isRetryable = isServerError || hasTimeoutError || isAjaxFailure;
-    
-    const errorDetails = {
-      errorMessage: error.message,
-      errorType: error.name || 'Unknown',
-      responseStatus: response?.status,
-      responseStatusText: response?.statusText,
-      responseText: response?.responseText?.substring(0, 500),
-      ajaxSettings: {
-        url: response?.responseURL || 'unknown',
-        method: 'POST',
-        timeout: response?.timeout || 'default'
-      },
-      imagesProcessed: window.atai.progressCurrent || 0,
-      batchSize: window.atai.postsPerPage || 5,
-      memoryUsage: performance.memory ? Math.round(performance.memory.usedJSHeapSize / 1048576) + 'MB' : 'unknown',
-      errorClassification: {
-        isServerError,
-        hasTimeoutError,
-        isAjaxFailure,
-        isRetryable
-      },
-      retryCount: window.atai.retryCount,
-      maxRetries: window.atai.maxRetries,
-      timestamp: Date.now()
-    };
-    
-    console.error('Bulk generation error details:', errorDetails);
-    
-    // Store error for debugging - keep last 5 errors
-    if (!window.atai.errorHistory) {
-      window.atai.errorHistory = [];
-    }
-    window.atai.errorHistory.push(errorDetails);
-    if (window.atai.errorHistory.length > 5) {
-      window.atai.errorHistory.shift();
-    }
-    
-    // Save to localStorage for persistence across page reloads
-    try {
-      localStorage.setItem('atai_error_history', JSON.stringify(window.atai.errorHistory));
-    } catch (e) {
-      // If localStorage fails, limit in-memory storage to prevent memory leaks
-      if (window.atai.errorHistory.length > 10) {
-        window.atai.errorHistory = window.atai.errorHistory.slice(-3); // Keep only last 3
-      }
-    }
-
-    
-    if (isRetryable && window.atai.retryCount < window.atai.maxRetries) {
-      window.atai.retryCount++;
-      
-      console.error(`Retrying bulk generation (attempt ${window.atai.retryCount}/${window.atai.maxRetries})`);
-      
-      // Update UI to show retry status
-      if (window.atai.progressHeading.length) {
-        const retryText = __('Server error - retrying in 2 seconds...', 'alttext-ai');
-        window.atai.progressHeading.text(retryText);
-      }
-      
-      // Retry after simple 2-second delay
-      setTimeout(() => {
-        console.error('Executing retry attempt', window.atai.retryCount);
-        if (window.atai.progressHeading.length) {
-          const retryingText = __('Retrying bulk generation...', 'alttext-ai');
-          window.atai.progressHeading.text(retryingText);
-        }
-        // Reset processing flag before retry to allow the new request
-        window.atai.setProcessingState(false);
-        bulkGenerateAJAX();
-      }, 2000);
-      
-    } else {
-      // Max retries reached or non-retryable error - stop processing
-      window.atai.setProcessingState(false);
-      window.atai.retryCount = 0; // Reset for next bulk operation
-      
-      // Show Start Over button if there's a session to clear
-      if (localStorage.getItem('atai_bulk_progress')) {
-        jQuery('#atai-static-start-over-button').show();
-      }
-      
-      // Clean up memory
-      window.atai.cleanup();
-      
-      if (window.atai.progressButtonCancel.length) {
-        window.atai.progressButtonCancel.hide();
-      }
-      if (window.atai.progressBarWrapper.length) {
-        window.atai.progressBarWrapper.hide();
-      }
-      if (window.atai.progressButtonFinished.length) {
-        window.atai.progressButtonFinished.show();
-      }
-      if (window.atai.progressHeading.length) {
-        const message = window.atai.retryCount >= window.atai.maxRetries 
-          ? __('Update stopped after multiple server errors. Your progress has been saved - you can restart to continue.', 'alttext-ai')
-          : __('Update stopped due to an error. Your progress has been saved - you can restart to continue.', 'alttext-ai');
-        window.atai.progressHeading.text(message);
-      }
-      
-      alert(__('Bulk generation encountered an error. Your progress has been saved.', 'alttext-ai'));
-    }
-  }
-
   function enrichPostContentAJAX(postId, overwrite = false, processExternal = false, keywords = []) {
     if (!postId) {
       const error = new Error(__('Post ID is missing', 'alttext-ai'));
@@ -868,227 +134,48 @@
     }).slice(0, 6);
   }
 
+  function showEditHistoryMessage(el, message, iconPath) {
+    el.innerHTML = '<svg class="atai-mt-0.5 atai-h-4 atai-w-4 atai-shrink-0" viewBox="0 0 20 20" fill="currentColor" aria-hidden="true"><path fill-rule="evenodd" clip-rule="evenodd" d="' + iconPath + '"/></svg>';
+    el.append(message);
+  }
+
   jQuery('[data-edit-history-trigger]').on('click', async function () {
     const triggerEl = this;
+    if (triggerEl.getAttribute('aria-disabled') === 'true') {
+      return;
+    }
+
     const attachmentId = triggerEl.dataset.attachmentId;
     const inputEl = document.getElementById('edit-history-input-' + attachmentId);
+    const errorEl = document.getElementById('edit-history-error-' + attachmentId);
+    const successEl = document.getElementById('edit-history-success-' + attachmentId);
     const altText = inputEl.value.replace(/\n/g, '');
 
-    triggerEl.disabled = true;
+    // aria-disabled rather than disabled, so focus stays on Update
+    triggerEl.setAttribute('aria-disabled', 'true');
+    successEl.textContent = '';
 
+    let response = null;
     try {
-      const response = await editHistoryAJAX(attachmentId, altText);
-      if (response.status !== 'success') {
-        alert(__('Unable to update alt text for this image.', 'alttext-ai'));
-        return; // a failed save must not also show the success badge
-      }
-
-      const successEl = document.getElementById('edit-history-success-' + attachmentId);
-      successEl.classList.remove('hidden');
-      setTimeout(() => {
-        successEl.classList.add('hidden');
-      }, 2000);
+      response = await editHistoryAJAX(attachmentId, altText);
     } catch (error) {
-      alert(__('An error occurred while updating the alt text.', 'alttext-ai'));
+      response = null;
     } finally {
-      triggerEl.disabled = false;
-    }
-  });
-
-  // Handle static Start Over button click
-  jQuery('#atai-static-start-over-button').on('click', function() {
-    try {
-      localStorage.removeItem('atai_bulk_progress');
-      localStorage.removeItem('atai_error_history');
-      
-      // Complete memory cleanup
-      window.atai.cleanup();
-      
-      // Reset all window.atai state
-      window.atai.lastPostId = 0;
-      window.atai.hasRecoveredSession = false;
-      window.atai.isContinuation = false;
-      window.atai.progressCurrent = 0;
-      window.atai.progressSuccessful = 0;
-      window.atai.progressSkipped = 0;
-      window.atai.progressMax = 0;
-      window.atai.recoveryBannerShown = false;
-      
-      // Remove any recovery banner
-      jQuery('.atai-recovery-banner').remove();
-      
-      // Update the UI to normal state
-      location.reload();
-      
-    } catch (error) {
-      console.error('Error in Start Over button handler:', error);
-      // Even if there's an error, reload to reset the state
-      location.reload();
-    }
-  });
-
-  jQuery('[data-bulk-generate-start]').on('click', function () {
-    const action = getQueryParam('atai_action') || 'normal';
-    const batchId = getQueryParam('atai_batch_id') || 0;
-
-    if (action === 'bulk-select-generate' && !batchId) {
-      alert(__('Invalid batch ID', 'alttext-ai'));
+      triggerEl.removeAttribute('aria-disabled');
     }
 
-    window.atai['bulkGenerateKeywords'] = extractKeywords(jQuery('[data-bulk-generate-keywords]').val() ?? '');
-    window.atai['bulkGenerateNegativeKeywords'] = extractKeywords(jQuery('[data-bulk-generate-negative-keywords]').val() ?? '');
-    window.atai['progressWrapperEl'] = jQuery('[data-bulk-generate-progress-wrapper]');
-    window.atai['progressHeading'] = jQuery('[data-bulk-generate-progress-heading]');
-    window.atai['progressBarWrapper'] = jQuery('[data-bulk-generate-progress-bar-wrapper]');
-    window.atai['progressBarEl'] = jQuery('[data-bulk-generate-progress-bar]');
-    window.atai['progressPercent'] = jQuery('[data-bulk-generate-progress-percent]');
-    window.atai['progressLastPostId'] = jQuery('[data-bulk-generate-last-post-id]');
-    window.atai['progressCurrentEl'] = jQuery('[data-bulk-generate-progress-current]');
-    // Only initialize from HTML if not already set by recovery
-    if (typeof window.atai['progressCurrent'] === 'undefined') {
-      window.atai['progressCurrent'] = window.atai.progressBarEl.length ? window.atai.progressBarEl.data('current') : 0;
-    }
-    window.atai['progressSuccessfulEl'] = jQuery('[data-bulk-generate-progress-successful]');
-    if (typeof window.atai['progressSuccessful'] === 'undefined') {
-      window.atai['progressSuccessful'] = window.atai.progressBarEl.length ? window.atai.progressBarEl.data('successful') : 0;
-    }
-    window.atai['progressSkippedEl'] = jQuery('[data-bulk-generate-progress-skipped]');
-    if (typeof window.atai['progressSkipped'] === 'undefined') {
-      window.atai['progressSkipped'] = 0;
-    }
-    // Set progressMax from DOM if not already set by recovery session
-    if (!window.atai.hasRecoveredSession || window.atai['progressMax'] === 0) {
-      window.atai['progressMax'] = window.atai.progressBarEl.length ? window.atai.progressBarEl.data('max') : 100;
-    }
-    window.atai['progressButtonCancel'] = jQuery('[data-bulk-generate-cancel]');
-    window.atai['progressButtonFinished'] = jQuery('[data-bulk-generate-finished]');
-
-    if (action === 'bulk-select-generate') {
-      window.atai['bulkGenerateMode'] = 'bulk-select';
-      window.atai['bulkGenerateBatchId'] = batchId;
-    } else {
-      window.atai['bulkGenerateMode'] = jQuery('[data-bulk-generate-mode-all]').is(':checked') ? 'all' : 'missing';
-      window.atai['bulkGenerateOnlyAttached'] = jQuery('[data-bulk-generate-only-attached]').is(':checked') ? '1' : '0';
-      window.atai['bulkGenerateOnlyNew'] = jQuery('[data-bulk-generate-only-new]').is(':checked') ? '1' : '0';
-      window.atai['bulkGenerateWCProducts'] = jQuery('[data-bulk-generate-wc-products]').is(':checked') ? '1' : '0';
-      window.atai['bulkGenerateWCOnlyFeatured'] = jQuery('[data-bulk-generate-wc-only-featured]').is(':checked') ? '1' : '0';
+    if (!response || response.status !== 'success') {
+      inputEl.setAttribute('aria-invalid', 'true');
+      showEditHistoryMessage(errorEl, (response && response.message) || __("Couldn't save this alt text. Your text is kept; press Update to try again.", 'alttext-ai'), 'M18 10a8 8 0 1 1-16 0 8 8 0 0 1 16 0Zm-8-5a.75.75 0 0 1 .75.75v4.5a.75.75 0 0 1-1.5 0v-4.5A.75.75 0 0 1 10 5Zm0 10a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z');
+      return;
     }
 
-    jQuery('#bulk-generate-form').hide();
-    // Explicitly hide the recovery buttons when form is hidden using CSS class
-    window.atai.hideButtons();
-    if (window.atai.progressWrapperEl.length) {
-      window.atai.progressWrapperEl.show();
-      
-      // Add processing animations to show the page is alive
-      const progressHeading = jQuery('[data-bulk-generate-progress-heading]');
-      if (progressHeading.length) {
-        progressHeading.html(__('Processing Images', 'alttext-ai') + '<span class="atai-processing-dots"></span>');
-      }
-      
-      // Add pulse animation to the progress bar
-      const progressBar = jQuery('[data-bulk-generate-progress-bar]');
-      if (progressBar.length) {
-        progressBar.addClass('atai-progress-pulse');
-      }
-    }
-
-    // If continuing from localStorage, restore the exact progress state
-    if (window.atai.isContinuation) {
-      const lastId = window.atai.lastPostId || 0;
-      
-      // Restore the exact progress bar state from localStorage
-      if (window.atai.progressBarEl.length) {
-        window.atai.progressBarEl.data('current', window.atai.progressCurrent);
-        window.atai.progressBarEl.data('successful', window.atai.progressSuccessful);
-        window.atai.progressBarEl.data('max', window.atai.progressMax);
-        
-        // Update progress display elements to show current state
-        if (window.atai.progressCurrentEl.length) {
-          window.atai.progressCurrentEl.text(window.atai.progressCurrent);
-        }
-        if (window.atai.progressSuccessfulEl.length) {
-          window.atai.progressSuccessfulEl.text(window.atai.progressSuccessful);
-        }
-        if (window.atai.progressSkippedEl.length) {
-          window.atai.progressSkippedEl.text(window.atai.progressSkipped || 0);
-        }
-        
-        // Update progress bar visual
-        const percentage = window.atai.safePercentage(
-          window.atai.progressCurrent,
-          window.atai.progressMax
-        );
-        window.atai.progressBarEl.css('width', percentage + '%');
-        if (window.atai.progressPercent.length) {
-          window.atai.progressPercent.text(Math.round(percentage) + '%');
-        }
-      }
-      
-      // Add a clean continuation banner above the form (inside max-w-6xl wrapper)
-      const continuationBanner = jQuery('<div class="notice notice-success" style="margin: 15px 0; padding: 10px 15px; border-left: 4px solid #00a32a;"><p style="margin: 0; font-weight: 500;"><span class="dashicons dashicons-update" style="margin-right: 5px;"></span>' + 
-        __('Resuming from where you left off - starting after image ID %d', 'alttext-ai').replace('%d', lastId) + '</p></div>');
-      
-      jQuery('.wrap.max-w-6xl').find('#bulk-generate-form').before(continuationBanner);
-      
-      // Update progress heading when processing starts
-      if (window.atai.progressHeading.length) {
-        window.atai.progressHeading.text(__('Continuing bulk generation from image ID %d...', 'alttext-ai').replace('%d', lastId));
-      }
-    }
-
-    bulkGenerateAJAX();
-  });
-
-  jQuery('[data-bulk-generate-mode-all]').on('change', function () {
-    window.location.href = this.dataset.url;
-  });
-
-  jQuery('[data-bulk-generate-only-attached]').on('change', function () {
-    window.location.href = this.dataset.url;
-  });
-
-  jQuery('[data-bulk-generate-only-new]').on('change', function () {
-    window.location.href = this.dataset.url;
-  });
-
-  jQuery('[data-bulk-generate-wc-products]').on('change', function () {
-    window.location.href = this.dataset.url;
-  });
-
-  jQuery('[data-bulk-generate-wc-only-featured]').on('change', function () {
-    window.location.href = this.dataset.url;
-  });
-
-  // Handle permanent Start Over button click
-  jQuery(document).on('click', '#atai-start-over-button', function() {
-    try {
-      // Clear all localStorage progress data
-      localStorage.removeItem('atai_bulk_progress');
-      localStorage.removeItem('atai_error_history');
-      
-      // Complete memory cleanup
-      window.atai.cleanup();
-      
-      // Reset all window.atai state
-      window.atai.lastPostId = 0;
-      window.atai.hasRecoveredSession = false;
-      window.atai.isContinuation = false;
-      window.atai.remainingImages = null;
-      window.atai.progressCurrent = 0;
-      window.atai.progressSuccessful = 0;
-      window.atai.progressSkipped = 0;
-      window.atai.retryCount = 0;
-      
-      // Update button visibility after clearing session
-      window.atai.updateStartOverButtonVisibility();
-      
-      // Reload page to reset UI
-      window.location.reload();
-    } catch (e) {
-      // Still reload page even if localStorage operations fail
-      window.location.reload();
-    }
+    inputEl.removeAttribute('aria-invalid');
+    errorEl.textContent = '';
+    showEditHistoryMessage(successEl, __('Updated', 'alttext-ai'), 'M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16Zm3.857-9.809a.75.75 0 0 0-1.214-.882l-3.483 4.79-1.88-1.88a.75.75 0 1 0-1.06 1.061l2.5 2.5a.75.75 0 0 0 1.137-.089l4.25-5.85Z');
+    setTimeout(() => {
+      successEl.textContent = '';
+    }, 4000);
   });
 
 
@@ -1178,18 +265,360 @@
    * Empty API key input when clicked "Clear API Key" button
    */
   jQuery('[name="handle_api_key"]').on('click', function () {
-    if (this.value === 'Clear API Key') {
+    if (this.hasAttribute('data-atai-clear-key')) {
       jQuery('[name="atai_api_key"]').val('');
     }
   });
 
-  jQuery('.notice--atai.is-dismissible').on('click', '.notice-dismiss', function () {
-    jQuery.ajax(wp_atai.ajax_url, {
-      type: 'POST',
-      data: {
-        action: 'atai_expire_insufficient_credits_notice',
-        security: wp_atai.security_insufficient_credits_notice,
+  const post = (action, security, data = {}) => fetch(wp_atai.ajax_url, { method: 'POST', credentials: 'same-origin', body: new URLSearchParams({ action, security, ...data }) }).then((response) => response.json());
+
+  const preferenceSave = { inFlight: null, dirty: false, failed: false };
+
+  function preferenceSnapshot(root) {
+    const prefs = {};
+    root.querySelectorAll('[data-atai-pref]').forEach((input) => {
+      prefs[input.name] = input.checked ? 'yes' : 'no';
+    });
+    return prefs;
+  }
+
+  async function sendPreferences(root) {
+    while (preferenceSave.dirty) {
+      preferenceSave.dirty = false;
+      const prefs = Object.fromEntries(Object.entries(preferenceSnapshot(root)).map(([name, value]) => [`prefs[${name}]`, value]));
+      try {
+        const json = await post('atai_save_preferences', wp_atai.security_save_preferences, prefs);
+        preferenceSave.failed = !json.success;
+        root.querySelector('[data-atai-usage-status]')?.toggleAttribute('hidden', !json.data?.usage_retry_required);
+      } catch (error) {
+        preferenceSave.failed = true;
       }
+      if (preferenceSave.failed) {
+        preferenceSave.dirty = false;
+      }
+    }
+    root.querySelector('[data-atai-pref-status]')?.toggleAttribute('hidden', !preferenceSave.failed);
+    preferenceSave.inFlight = null;
+    return !preferenceSave.failed;
+  }
+
+  // one request in flight; a change during it re-sends the latest visible state when it lands
+  function savePreferences(root) {
+    preferenceSave.dirty = true;
+    preferenceSave.inFlight = preferenceSave.inFlight || sendPreferences(root);
+    return preferenceSave.inFlight;
+  }
+
+  document.querySelectorAll('[data-atai-prefs]').forEach((root) => {
+    root.addEventListener('change', (event) => {
+      if (event.target.matches('[data-atai-pref]')) {
+        savePreferences(root).then((saved) => saved && root.hasAttribute('data-atai-reload') && window.location.reload());
+      }
+    });
+    root.querySelector('[data-atai-pref-retry]')?.addEventListener('click', () => savePreferences(root));
+    root.addEventListener('submit', async (event) => {
+      if (!preferenceSave.inFlight && !preferenceSave.failed) {
+        return;
+      }
+      event.preventDefault();
+      const saved = await (preferenceSave.inFlight || savePreferences(root));
+      if (saved) {
+        root.requestSubmit(event.submitter);
+      } else {
+        root.querySelector('[data-atai-pref-retry]')?.focus();
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-atai-usage-retry]').forEach((button) => {
+    button.addEventListener('click', async () => {
+      if (button.disabled) {
+        return;
+      }
+      const status = button.closest('[data-atai-usage-status]');
+      const choice = button.closest('form')?.querySelector('[name="atai_usage_data"]');
+      button.disabled = true;
+      status.setAttribute('aria-busy', 'true');
+      try {
+        await preferenceSave.inFlight;
+        if (!choice?.checked) {
+          status.hidden = true;
+          return;
+        }
+        const json = await post('atai_save_preferences', wp_atai.security_save_preferences, { retry_usage_sharing: '1' });
+        status.hidden = !choice.checked || json.data?.usage_retry_required === false;
+        if (!json.success) {
+          status.querySelector('[data-atai-usage-message]').textContent = json.data?.message || __("Couldn't restart sharing. Please try again.", 'alttext-ai');
+        }
+      } catch (error) {
+        status.hidden = !choice?.checked;
+        status.querySelector('[data-atai-usage-message]').textContent = __("Couldn't restart sharing. Please try again.", 'alttext-ai');
+      } finally {
+        button.disabled = false;
+        status.removeAttribute('aria-busy');
+      }
+    });
+  });
+
+  document.querySelectorAll('[data-atai-key-toggle]').forEach((toggle) => {
+    toggle.addEventListener('click', () => {
+      const panel = document.getElementById(toggle.getAttribute('aria-controls'));
+      const open = toggle.getAttribute('aria-expanded') !== 'true';
+      toggle.setAttribute('aria-expanded', String(open));
+      panel.hidden = !open;
+      if (open) {
+        panel.querySelector('input')?.focus();
+      }
+    });
+  });
+
+  document.querySelectorAll('details[data-atai-remember]').forEach((details) => {
+    const key = details.getAttribute('data-atai-remember');
+    try {
+      details.open = window.localStorage.getItem(key) === 'open';
+    } catch (error) {} // storage can be blocked; the section just starts closed
+    details.addEventListener('toggle', () => {
+      try {
+        window.localStorage.setItem(key, details.open ? 'open' : 'closed');
+      } catch (error) {} // storage can be blocked; remembering is a convenience
+    });
+  });
+
+  document.querySelector('[data-atai-focus]')?.focus();
+
+  async function runSiteChecks(slot, status, options = {}) {
+    const owner = document.activeElement;
+    const previous = slot.innerHTML;
+    slot.setAttribute('aria-busy', 'true');
+    slot.querySelectorAll('[data-atai-checks-rerun]').forEach((button) => {
+      button.textContent = __('Checking', 'alttext-ai');
+    });
+    if (!previous.trim()) {
+      slot.innerHTML = `<p class="atai-m-0 atai-text-sm atai-text-gray-600">${__('Checking your site…', 'alttext-ai')}</p>`;
+    }
+    let html = previous;
+    try {
+      const json = await post('atai_site_checks', wp_atai.security_site_checks, { rerun: options.rerun ? '1' : '', expanded: options.expanded ? '1' : '', settings: slot.hasAttribute('data-atai-expanded') ? '1' : '' });
+      html = json.success ? json.data.html : previous;
+      if (json.success && json.data.checks.find((check) => check.id === 'images')?.status !== 'problem') {
+        document.querySelectorAll('[data-atai-image-warning]').forEach((warning) => warning.remove());
+      }
+    } catch (error) {} // a failed check keeps the last results on screen
+    if (!html.trim()) {
+      html = `<p class="atai-m-0 atai-text-sm atai-text-gray-600">${__('We couldn’t check your site.', 'alttext-ai')} <button type="button" class="atai-button white atai-px-2.5 atai-py-1 atai-text-xs" data-atai-checks-rerun>${__('Check again', 'alttext-ai')}</button></p>`;
+    }
+    slot.innerHTML = html;
+    slot.removeAttribute('aria-busy');
+    status.textContent = slot.querySelector('[data-atai-announce]')?.dataset.ataiAnnounce || '';
+    // the clicked button was replaced; focus follows only if the user left it there
+    if (options.rerun && (document.activeElement === owner || document.activeElement === document.body)) {
+      slot.querySelector('[data-atai-checks-rerun]')?.focus();
+    }
+  }
+
+  const runSlot = document.querySelector('[data-atai-run-slot]');
+  if (runSlot) {
+    const runAnnounce = document.querySelector('[data-atai-run-announce]');
+    const runState = { seq: 0, applied: 0, polling: false, parked: false, driving: false, batching: false, rebatch: false, timer: null, reason: null, decile: null };
+    const runCard = () => runSlot.querySelector('[data-atai-run]');
+    const runTarget = (key) => key && runCard()?.querySelector(`[data-atai-run-key="${key}"], [data-atai-run-do="${key}"]`);
+
+    async function runRequest(action, extra = {}, control = null) {
+      if (action === 'batch' && runState.batching) {
+        runState.rebatch = true;
+        control?.removeAttribute('aria-disabled');
+        return null;
+      }
+      const seq = ++runState.seq;
+      let json = null;
+      runState.batching = runState.batching || action === 'batch';
+      try {
+        const run = runSlot.querySelector('[data-atai-run]')?.dataset.run || '';
+        json = await post('atai_run', runSlot.dataset.nonce, { do: action, run, ...extra });
+      } catch (error) {
+        json = null;
+      } finally {
+        control?.removeAttribute('aria-disabled');
+        if (action === 'batch') {
+          runState.batching = false;
+        }
+      }
+      const refused = action === 'batch' && runState.rebatch;
+      if (action === 'batch') {
+        runState.rebatch = false;
+      }
+      if (seq < runState.applied) {
+        // a batch refused while this one was in flight would otherwise leave no chain running
+        if (refused) {
+          scheduleRun(runCard()?.dataset.status || 'running');
+        }
+        return null;
+      }
+      runState.applied = seq;
+      if (json?.success) {
+        applyRun(json.data, action);
+      } else {
+        runAnnounce.textContent = json?.data || __("Couldn't reach your site. We'll try again.", 'alttext-ai');
+        scheduleRun('running', 0, true);
+      }
+      return json;
+    }
+
+    function applyRun(data, action) {
+      if (!['running', 'paused'].includes(data.status)) {
+        runState.driving = false;
+        window.location.assign(runSlot.dataset.results);
+        return;
+      }
+      const active = document.activeElement;
+      const key = runSlot.contains(active) ? active.dataset.ataiRunKey || active.dataset.ataiRunDo : null;
+      if (data.html !== runState.html) {
+        runState.html = data.html;
+        runSlot.innerHTML = data.html;
+        noticeRun(key);
+      }
+      runState.driving = (runState.run === runCard().dataset.run && runState.driving) || runCard().dataset.drive === '1';
+      runState.run = runCard().dataset.run;
+      const stuck = action === 'batch' && data.position === runState.position;
+      runState.position = data.position;
+      scheduleRun(data.status, stuck ? Math.max(5, data.wait || 0) : data.wait || 0);
+    }
+
+    // announce each 10% and each pause reason once; move focus to the fix when a reason appears
+    function noticeRun(key) {
+      const card = runCard();
+      const reason = card.dataset.reason;
+      const decile = Math.floor((card.dataset.position * 10) / Math.max(1, card.dataset.approved));
+      const changed = reason !== runState.reason;
+      if (changed || decile !== runState.decile) {
+        runAnnounce.textContent = card.querySelector('#atai-run-heading').textContent;
+      }
+      const swap = { pause: 'resume', resume: 'pause' };
+      ((changed && runTarget(card.dataset.focus)) || runTarget(key) || runTarget(swap[key]) || (key && card.querySelector('#atai-run-heading')))?.focus();
+      runState.reason = reason;
+      runState.decile = decile;
+    }
+
+    function scheduleRun(status, wait = 0, confirm = false) {
+      clearTimeout(runState.timer);
+      if (runState.driving && status === 'running' && !confirm) {
+        // always through the timer, so a click response landing mid-batch can't start a second chain
+        runState.timer = setTimeout(() => runRequest('batch'), wait * 1000);
+        return;
+      }
+      runState.timer = setTimeout(pollRun, status === 'running' ? 5000 : 30000);
+    }
+
+    async function pollRun() {
+      runState.parked = document.hidden;
+      if (!runState.parked && !runState.polling) {
+        runState.polling = true;
+        await runRequest('status');
+        runState.polling = false;
+      }
+    }
+
+    document.addEventListener('visibilitychange', () => {
+      if (!document.hidden && runState.parked) {
+        pollRun();
+      }
+    });
+
+    runSlot.addEventListener('click', (event) => {
+      const button = event.target.closest('[data-atai-run-do]');
+      if (!button || button.getAttribute('aria-disabled') === 'true') {
+        return;
+      }
+      const action = button.dataset.ataiRunDo;
+      if (action === 'cancel' && !window.confirm(wp.i18n.sprintf(__('Cancel the run %s started? Images already written keep their alt text.', 'alttext-ai'), button.dataset.ataiRunOwner))) {
+        return;
+      }
+      runState.driving = !['pause', 'cancel'].includes(action) && (runState.driving || button.hasAttribute('data-atai-run-drive'));
+      button.setAttribute('aria-disabled', 'true');
+      runRequest(action, {}, button);
+    });
+
+    window.addEventListener('focus', () => {
+      if (runState.reason === 'key_limit') {
+        runRequest('status', { fresh: '1' });
+      }
+    });
+
+    runState.driving = runCard()?.dataset.drive === '1';
+    runState.run = runCard()?.dataset.run;
+    runState.position = Number(runCard()?.dataset.position);
+    if (runCard()) {
+      noticeRun(null);
+      scheduleRun(runCard().dataset.status);
+    }
+  }
+
+  const checkout = document.querySelector('[data-atai-checkout]');
+  if (checkout) {
+    const until = Date.now() + checkout.dataset.until * 1000;
+    let inflight = null;
+    const checkGrant = () => inflight || (inflight = post('atai_checkout', wp_atai.security_checkout, { handoff: checkout.dataset.handoff, run: checkout.dataset.run, purchase: checkout.dataset.purchase || '' })
+      .catch(() => null)
+      .then((json) => {
+        inflight = null;
+        if (json?.data?.status === 'granted') {
+          window.location.reload();
+        }
+        return json?.data?.status;
+      }));
+    const tick = async () => {
+      if ((await checkGrant()) === 'granted') {
+        return;
+      }
+      if (Date.now() < until) {
+        setTimeout(tick, checkout.dataset.every * 1000);
+        return;
+      }
+      checkout.querySelector('[data-atai-checkout-waiting]').hidden = true;
+      checkout.querySelector('[data-atai-checkout-late]').hidden = false;
+      checkout.querySelector('[data-atai-checkout-refresh]').focus();
+    };
+    checkout.querySelector('[data-atai-checkout-refresh]').addEventListener('click', checkGrant);
+    setTimeout(tick, checkout.dataset.every * 1000);
+  }
+  const checkoutDone = document.querySelector('[data-atai-checkout-done]');
+  if (checkoutDone?.dataset.focus) {
+    document.querySelector(checkoutDone.dataset.focus)?.focus();
+  }
+
+  document.querySelectorAll('[data-atai-site-checks]').forEach((slot) => {
+    const status = document.createElement('p');
+    status.className = 'screen-reader-text';
+    status.setAttribute('role', 'status');
+    slot.after(status);
+    slot.addEventListener('click', async (event) => {
+      const upload = event.target.closest('[data-atai-upload-instead]');
+      if (slot.hasAttribute('aria-busy') || !(upload || event.target.closest('[data-atai-checks-rerun]'))) {
+        return;
+      }
+      const reachable = slot.querySelector('[data-atai-public]');
+      if (upload && reachable) {
+        reachable.checked = false;
+      }
+      const uploading = Boolean(reachable && !reachable.checked);
+      if (uploading) {
+        slot.setAttribute('aria-busy', 'true');
+        await post('atai_update_public_setting', wp_atai.security_update_public_setting, { atai_public: 'no' }).catch(() => null);
+      }
+      runSiteChecks(slot, status, { rerun: true, expanded: uploading || slot.hasAttribute('data-atai-expanded') });
+    });
+    runSiteChecks(slot, status, { expanded: slot.hasAttribute('data-atai-expanded') });
+  });
+
+  document.querySelectorAll('[data-atai-filter-url]').forEach((box) => {
+    box.addEventListener('change', () => {
+      window.location.href = box.dataset.ataiFilterUrl;
+    });
+  });
+
+  document.querySelectorAll('[data-atai-sample]').forEach((field) => {
+    field.addEventListener('input', () => {
+      document.getElementById(field.dataset.ataiSample).hidden = field.value === field.defaultValue;
     });
   });
 
@@ -1735,7 +1164,7 @@
           // If no file selected or no language selector, skip preview
           if (!files?.length || !languageSelector || !languageSelect) {
             if (languageSelector) {
-              languageSelector.classList.add('hidden');
+              languageSelector.classList.add('atai-hidden');
             }
             return;
           }
@@ -1744,21 +1173,21 @@
 
           // Validate file type
           if (!file.name.toLowerCase().endsWith('.csv')) {
-            languageSelector.classList.add('hidden');
+            languageSelector.classList.add('atai-hidden');
             return;
           }
 
           // Validate wp_atai is available
           if (typeof wp_atai === 'undefined' || !wp_atai.ajax_url || !wp_atai.security_preview_csv) {
             console.error('AltText.ai: Required configuration not loaded');
-            languageSelector.classList.add('hidden');
+            languageSelector.classList.add('atai-hidden');
             return;
           }
 
           // Show loading state
           languageSelect.disabled = true;
           languageSelect.innerHTML = '<option value="">' + __('Detecting languages...', 'alttext-ai') + '</option>';
-          languageSelector.classList.remove('hidden');
+          languageSelector.classList.remove('atai-hidden');
 
           // Create form data for preview
           const formData = new FormData();
@@ -1783,14 +1212,14 @@
             } else {
               // No languages detected or error - hide selector
               if (!data.languages || Object.keys(data.languages).length === 0) {
-                languageSelector.classList.add('hidden');
+                languageSelector.classList.add('atai-hidden');
               }
             }
           } catch (error) {
             console.error('AltText.ai: Error previewing CSV:', error);
-            languageSelector.classList.add('hidden');
+            languageSelector.classList.add('atai-hidden');
           } finally {
-            if (!languageSelector.classList.contains('hidden')) {
+            if (!languageSelector.classList.contains('atai-hidden')) {
               languageSelect.disabled = false;
             }
           }
@@ -1811,7 +1240,7 @@
 
         // Check if any languages detected
         if (!languages || Object.keys(languages).length === 0) {
-          languageSelector.classList.add('hidden');
+          languageSelector.classList.add('atai-hidden');
           return;
         }
 
@@ -1830,7 +1259,7 @@
         }
 
         // Show selector
-        languageSelector.classList.remove('hidden');
+        languageSelector.classList.remove('atai-hidden');
       }
     }
   });
@@ -1979,84 +1408,6 @@
     });
   }
 
-  function showUrlAccessErrorNotification(message) {
-    // Stop bulk processing
-    window.atai.setProcessingState(false);
-    
-    // Show Start Over button if there's a session to clear
-    if (localStorage.getItem('atai_bulk_progress')) {
-      jQuery('#atai-static-start-over-button').show();
-    }
-    
-    // Update progress heading to show error
-    if (window.atai.progressHeading.length) {
-      window.atai.progressHeading.text(__('URL Access Error', 'alttext-ai'));
-    }
-    
-    // Create notification HTML with action button
-    const notificationHtml = `
-      <div class="atai-url-access-notification bg-amber-900/5 p-px rounded-lg mb-6">
-        <div class="bg-amber-50 rounded-lg p-4">
-          <div class="flex items-start">
-            <div class="flex-shrink-0">
-              <svg class="size-5 mt-5 text-amber-500" viewBox="0 0 20 20" fill="currentColor">
-                <path fill-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495zM10 5a.75.75 0 01.75.75v3.5a.75.75 0 01-1.5 0v-3.5A.75.75 0 0110 5zm0 9a1 1 0 100-2 1 1 0 000 2z" clip-rule="evenodd" />
-              </svg>
-            </div>
-            <div class="ml-3 flex-1">
-              <h3 class="text-base font-semibold text-amber-800 mb-2">${__('Image Access Problem', 'alttext-ai')}</h3>
-              <p class="text-sm text-amber-700 mb-3">${__('Some of your image URLs are not accessible to our servers. This can happen due to:', 'alttext-ai')}</p>
-              <ul class="text-sm text-amber-700 mb-3 ml-4 list-disc space-y-1">
-                <li>${__('Server firewalls or security restrictions', 'alttext-ai')}</li>
-                <li>${__('Local development environments (localhost)', 'alttext-ai')}</li>
-                <li>${__('Password-protected or staging sites', 'alttext-ai')}</li>
-                <li>${__('VPN or private network configurations', 'alttext-ai')}</li>
-              </ul>
-              <p class="text-sm text-amber-800">${__('Switching to direct upload mode will send your images securely to our servers instead of using URLs, which resolves this issue.', 'alttext-ai')}</p>
-            </div>
-          </div>
-          <div class="mt-4 flex gap-3">
-            <button type="button" id="atai-fix-url-access" class="atai-button blue">
-              ${__('Update Setting Now', 'alttext-ai')}
-            </button>
-            <button type="button" id="atai-dismiss-url-notification" class="atai-button white">
-              ${__('Dismiss', 'alttext-ai')}
-            </button>
-          </div>
-        </div>
-      </div>
-    `;
-    
-    // Insert notification after the progress wrapper
-    const progressWrapper = jQuery('[data-bulk-generate-progress-wrapper]');
-    if (progressWrapper.length) {
-      progressWrapper.after(notificationHtml);
-      
-      // Add event handlers
-      jQuery('#atai-fix-url-access').on('click', function() {
-        // Update the setting via AJAX
-        jQuery.post(wp_atai.ajax_url, {
-          action: 'atai_update_public_setting',
-          security: wp_atai.security_update_public_setting,
-          atai_public: 'no'
-        }, function(response) {
-          if (response.success) {
-            // Reload page to reset the bulk generation with new setting
-            window.location.reload();
-          }
-        }).fail(function(xhr, status, error) {
-          console.error('AJAX request failed:', error);
-          // Fallback - just reload the page
-          window.location.reload();
-        });
-      });
-      
-      jQuery('#atai-dismiss-url-notification').on('click', function() {
-        jQuery('.atai-url-access-notification').remove();
-      });
-    }
-  }
-
   document.addEventListener('DOMContentLoaded', () => {
     if (!wp?.media?.view?.Attachment?.Details) {
       return;
@@ -2071,4 +1422,109 @@
       }
     }, 500);
   });
+})();
+
+(function () {
+  'use strict';
+  const { __, _n, sprintf } = wp.i18n;
+
+  function refusedLine(url) {
+    const line = document.createElement('p');
+    line.className = 'atai-refused-notice';
+    const icon = document.createElement('span');
+    icon.className = 'atai-refused-notice__icon';
+    icon.innerHTML = '<svg viewBox="0 0 20 20" fill="currentColor" aria-hidden="true" focusable="false"><path fill-rule="evenodd" clip-rule="evenodd" d="M8.485 2.495c.673-1.167 2.357-1.167 3.03 0l6.28 10.875c.673 1.167-.17 2.625-1.516 2.625H3.72c-1.347 0-2.189-1.458-1.515-2.625L8.485 2.495ZM10 5a.75.75 0 0 1 .75.75v3.5a.75.75 0 0 1-1.5 0v-3.5A.75.75 0 0 1 10 5Zm0 9a1 1 0 1 0 0-2 1 1 0 0 0 0 2Z"/></svg>';
+    line.append(icon);
+    const message = document.createElement('span');
+    message.textContent = __('No alt text generated: out of credits.', 'alttext-ai');
+    line.append(message);
+    if (url) {
+      message.append(' ');
+      const link = document.createElement('a');
+      link.href = url;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = __('Add credits', 'alttext-ai');
+      message.append(link);
+    }
+    return line;
+  }
+
+  function flagDetails(view) {
+    const refused = view.model?.get('atai_refused');
+    const setting = view.el.querySelector('[data-setting="alt"]');
+    const field = setting?.querySelector('textarea');
+    if (!refused || !field) {
+      return;
+    }
+
+    const line = refusedLine(refused.credits_url);
+    line.id = `atai-refused-${view.model.id}`;
+    setting.after(line);
+    field.setAttribute('aria-describedby', `${line.id} ${field.getAttribute('aria-describedby') || ''}`.trim());
+  }
+
+  function showUploadRefusals(count, url) {
+    document.querySelectorAll('.uploader-inline-content').forEach((panel) => {
+      let line = panel.querySelector('.atai-refused-notice');
+      if (!line) {
+        line = refusedLine(url);
+        line.classList.add('atai-refused-notice--upload');
+        const message = line.children[1];
+        const content = Array.from(message.childNodes);
+        message.setAttribute('role', 'status');
+        message.replaceChildren();
+        const count = document.createElement('span');
+        count.className = 'atai-refused-notice__count';
+        line.append(count);
+        panel.append(line);
+        setTimeout(() => { message.replaceChildren(...content); }, 100);
+      }
+      line.lastChild.textContent = `· ${sprintf(_n('%s file uploaded', '%s files uploaded', count, 'alttext-ai'), count.toLocaleString())}`;
+    });
+  }
+
+  document.addEventListener('DOMContentLoaded', () => {
+    const Details = wp?.media?.view?.Attachment?.Details;
+    if (Details) {
+      const render = Details.prototype.render;
+      Details.prototype.render = function () {
+        const result = render.apply(this, arguments);
+        flagDetails(this);
+        return result;
+      };
+    }
+
+    const refusedIds = new Set();
+    const completionEvents = 'change:uploading sync error';
+    wp?.Uploader?.queue?.on('add', (attachment) => {
+      const onComplete = () => {
+        if (attachment.get('uploading')) {
+          return;
+        }
+        attachment.off(completionEvents, onComplete);
+        const refusal = attachment.get('atai_refused');
+        if (attachment.id && refusal && !refusedIds.has(attachment.id)) {
+          refusedIds.add(attachment.id);
+          showUploadRefusals(refusedIds.size, refusal.credits_url);
+        }
+      };
+      // the queue can reset before all completed models have refetched
+      attachment.on(completionEvents, onComplete);
+    });
+  });
+
+  document.addEventListener('click', (event) => {
+    const anchor = event.target.closest?.('.atai-generate-button__anchor');
+    if (anchor?.closest('.attachment-details')?.querySelector('.atai-refused-notice')) {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }
+  }, true);
+
+  jQuery(document).on('click', '.atai-credit-notice .notice-dismiss', () => {
+    jQuery.post(wp_atai.ajax_url, { action: 'atai_dismiss_credit_notice', security: wp_atai.security_insufficient_credits_notice });
+  });
+
+  document.querySelector('[data-atai-results-focus]')?.focus();
 })();

@@ -108,6 +108,7 @@ class ATAI {
 		 * The class housing utility methods used across the plugin.
 		 */
 		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-utility.php';
+		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-coverage.php';
 
 		/**
 		 * The class responsible for orchestrating the actions and filters of the
@@ -140,6 +141,11 @@ class ATAI {
 		 * The class responsible for attachment handling.
 		 */
 		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-attachment.php';
+		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-selection-plan.php';
+		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-site-checks.php';
+		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-bulk-run.php';
+		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-bulk-results.php';
+		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-checkout.php';
 
     /**
 		 * The class responsible for post handling.
@@ -150,6 +156,11 @@ class ATAI {
 		 * The class responsible for syncing alt text into Elementor's cached data.
 		 */
 		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-elementor-sync.php';
+
+		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-site-health.php';
+		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-site-health-sync.php';
+		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-source-writer.php';
+		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-repairs.php';
 
 		// Page builder handlers
 		require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/builders/class-atai-builder-yootheme.php';
@@ -199,34 +210,44 @@ class ATAI {
 	 */
 	private function define_admin_hooks() {
 		$database         = new ATAI_Database();
-		$admin            = new ATAI_Admin( $this->get_plugin_name(), $this->get_version() );
 		$settings         = new ATAI_Settings( $this->get_version() );
+		$admin            = new ATAI_Admin( $this->get_plugin_name(), $this->get_version(), $settings );
 		$attachment       = new ATAI_Attachment();
 		$post             = new ATAI_Post();
 		$elementor_sync   = new ATAI_Elementor_Sync();
 		$connect_service  = new ATAI_Connect_Service();
 		$connect_callback = new ATAI_Connect_Callback_Handler();
+		$site_health      = new ATAI_Site_Health();
 
     // Database
     $this->loader->add_action( 'plugins_loaded', $database, 'check_database_schema' );
 
     // Admin
-		$this->loader->add_action( 'admin_enqueue_scripts', $admin, 'enqueue_styles' );
-		$this->loader->add_action( 'admin_enqueue_scripts', $admin, 'enqueue_scripts' );
+		$this->loader->add_action( 'admin_enqueue_scripts', $admin, 'enqueue_assets' );
+		$this->loader->add_action( 'wp_enqueue_media', $admin, 'enqueue_media_assets' );
+		$this->loader->add_action( 'enqueue_block_editor_assets', $admin, 'enqueue_image_block_guard' );
 		$this->loader->add_filter( 'plugin_row_meta', $admin, 'modify_plugin_row_meta', 10, 4 );
     $this->loader->add_action( 'admin_notices', $admin, 'display_setup_notice' );
 
     // Settings
     $this->loader->add_action( 'admin_menu', $settings, 'register_settings_pages' );
     $this->loader->add_action( 'network_admin_menu', $settings, 'register_network_settings_page' );
+    $this->loader->add_action( 'admin_enqueue_scripts', $settings, 'enqueue_styles' );
     $this->loader->add_action( 'admin_init', $settings, 'register_settings' );
     $this->loader->add_action( 'admin_init', $settings, 'clear_error_logs' );
     $this->loader->add_action( 'admin_init', $settings, 'remove_api_key_missing_param' );
     $this->loader->add_action( 'network_admin_edit_atai_update_network_settings', $settings, 'handle_network_settings_update' );
     $this->loader->add_action( 'admin_notices', $settings, 'display_insufficient_credits_notice' );
     $this->loader->add_action( 'admin_notices', $settings, 'display_api_key_missing_notice' );
-    $this->loader->add_action( 'wp_ajax_atai_expire_insufficient_credits_notice', $settings, 'expire_insufficient_credits_notice' );
+    $this->loader->add_action( 'wp_ajax_atai_dismiss_credit_notice', $settings, 'dismiss_credit_notice' );
+    $this->loader->add_filter( 'wp_prepare_attachment_for_js', $attachment, 'flag_refused_upload', 10, 2 );
     $this->loader->add_action( 'wp_ajax_atai_update_public_setting', $settings, 'ajax_update_public_setting' );
+    $this->loader->add_action( 'wp_ajax_atai_account', $settings, 'ajax_account' );
+    $this->loader->add_action( 'wp_ajax_atai_save_preferences', $settings, 'ajax_save_preferences' );
+    $this->loader->add_action( 'wp_ajax_atai_site_checks', $settings, 'ajax_site_checks' );
+    $this->loader->add_action( 'admin_post_atai_setup_step', $settings, 'handle_setup_step' );
+    $this->loader->add_action( 'admin_init', $settings, 'redirect_after_activation' );
+    $this->loader->add_action( 'admin_head', $settings, 'hide_setup_menu_item' );
 
     $this->loader->add_filter( 'pre_update_option_atai_api_key', $settings, 'save_api_key', 10, 2 );
     $this->loader->add_filter( 'pre_update_option_atai_wpml_enabled_languages', $settings, 'preserve_wpml_enabled_languages', 10, 3 );
@@ -236,8 +257,9 @@ class ATAI {
     // Connect to AltText.ai
     $this->loader->add_action( 'admin_init', $connect_service, 'initiate_connect' );
     $this->loader->add_action( 'admin_notices', $connect_service, 'display_connect_success_notice' );
+    $this->loader->add_action( 'admin_post_atai_setup', $connect_service, 'handle_setup_submit' );
     $this->loader->add_action( 'admin_init', $connect_callback, 'handle_callback' );
-    $this->loader->add_action( 'admin_notices', $connect_callback, 'display_connect_failure_notice' );
+    $this->loader->add_action( 'admin_init', $connect_callback, 'handle_check_again' );
 
     // Network Bulk Generate
     $this->loader->add_action( 'network_admin_menu', $settings, 'register_network_bulk_generate_page' );
@@ -254,9 +276,16 @@ class ATAI {
     // Attachment
     $this->loader->add_action( 'admin_init', $attachment, 'action_single_generate', 99 );
     $this->loader->add_action( 'add_attachment', $attachment, 'add_attachment', 10, 1 );
+    $this->loader->add_action( 'init', $attachment, 'schedule_client_upload_recovery' );
+    $this->loader->add_action( ATAI_Attachment::RECOVER_UPLOADS_HOOK, $attachment, 'recover_client_uploads' );
+    $this->loader->add_filter( 'rest_pre_insert_attachment', $attachment, 'defer_client_upload_generation', 10, 2 );
+    $this->loader->add_filter( 'rest_request_after_callbacks', $attachment, 'generate_after_client_upload', 10, 3 );
     $this->loader->add_action( 'wp_ajax_atai_single_generate', $attachment, 'ajax_single_generate' );
-    $this->loader->add_action( 'wp_ajax_atai_bulk_generate', $attachment, 'ajax_bulk_generate' );
     $this->loader->add_action( 'wp_ajax_atai_edit_history', $attachment, 'ajax_edit_history' );
+    $this->loader->add_action( 'edit_attachment', $attachment, 'forget_generated_on_modal_edit' );
+    $this->loader->add_action( 'update_post_meta', $attachment, 'forget_generated_on_editor_save', 10, 4 );
+    $this->loader->add_action( 'added_post_meta', $attachment, 'forget_generated_on_editor_save', 10, 4 );
+    $this->loader->add_action( 'updated_post_meta', $attachment, 'forget_generated_on_editor_save', 10, 4 );
     $this->loader->add_action( 'wp_ajax_atai_check_image_eligibility', $attachment, 'ajax_check_attachment_eligibility' );
     $this->loader->add_action( 'wp_ajax_atai_preview_csv', $attachment, 'ajax_preview_csv' );
     $this->loader->add_action( 'admin_notices', $attachment, 'render_bulk_select_notice' );
@@ -288,6 +317,56 @@ class ATAI {
 
     // Other plugin integrations
     $this->loader->add_action( 'pll_translate_media', $attachment, 'on_translation_created', 99, 3 );
+
+    $run = new ATAI_Bulk_Run();
+    $this->loader->add_action( 'admin_post_atai_start_run', $run, 'handle_start' );
+    $this->loader->add_action( 'wp_ajax_atai_run', $run, 'ajax_run' );
+    $this->loader->add_action( ATAI_Bulk_Run::BATCH_HOOK, $run, 'batch' );
+    $this->loader->add_action( ATAI_Bulk_Run::GUARD_HOOK, $run, 'guard' );
+    $this->loader->add_action( 'atai_plugin_deactivating', $run, 'pause_for_deactivation' );
+    $this->loader->add_action( 'admin_post_atai_results_csv', new ATAI_Bulk_Results(), 'handle_csv' );
+    $this->loader->add_action( 'admin_init', $settings, 'detect_update' );
+    $this->loader->add_action( 'admin_notices', $settings, 'display_update_notice' );
+    $this->loader->add_action( 'admin_post_atai_dismiss', $settings, 'handle_dismiss' );
+
+    $checkout = new ATAI_Checkout();
+    $this->loader->add_action( 'wp_ajax_atai_checkout', $checkout, 'ajax_poll' );
+    $this->loader->add_action( 'admin_init', $checkout, 'next_visit' );
+
+    $coverage = new ATAI_Coverage();
+    $this->loader->add_action( ATAI_Coverage::SNAPSHOT_HOOK, $coverage, 'record_snapshot', 10, 1 );
+    $this->loader->add_action( 'admin_init', $coverage, 'ensure_scheduled' );
+    $this->loader->add_action( 'wp_dashboard_setup', $coverage, 'register_widget' );
+
+    require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-lifecycle.php';
+    $lifecycle = new ATAI_Lifecycle();
+    $this->loader->add_action( 'admin_enqueue_scripts', $lifecycle, 'enqueue_modal' );
+    $this->loader->add_action( 'wp_ajax_atai_deactivation_survey', $lifecycle, 'ajax_survey' );
+    $this->loader->add_action( ATAI_Lifecycle::RETRY_HOOK, $lifecycle, 'flush' );
+    $this->loader->add_action( 'add_option_atai_usage_data', $lifecycle, 'consent_changed', 10, 2 );
+    $this->loader->add_action( 'update_option_atai_usage_data', $lifecycle, 'consent_changed', 10, 2 );
+
+    $this->loader->add_action( 'init', $site_health, 'schedule_refresh' );
+    $this->loader->add_action( ATAI_Site_Health::REFRESH_HOOK, $site_health, 'refresh_tokens' );
+    $this->loader->add_action( 'add_option_atai_api_key', $site_health, 'refresh_soon' );
+    $this->loader->add_action( 'update_option_atai_api_key', $site_health, 'refresh_soon' );
+    $this->loader->add_action( 'delete_option_atai_api_key', $site_health, 'refresh_soon' );
+    $this->loader->add_action( 'wp_head', $site_health, 'print_verification_tags' );
+
+    $sync    = new ATAI_Site_Health_Sync();
+    $repairs = new ATAI_Repairs();
+    $this->loader->add_action( 'init', $sync, 'schedule' );
+    $this->loader->add_action( ATAI_Site_Health_Sync::HOOK, $sync, 'run' );
+    foreach ( array( 'add_option_atai_api_key', 'update_option_atai_api_key', 'delete_option_atai_api_key' ) as $key_change ) {
+      $this->loader->add_action( $key_change, $sync, 'reset' );
+    }
+    $this->loader->add_action( 'admin_post_atai_repairs', $settings, 'handle_repairs' );
+    $this->loader->add_action( 'wp_enqueue_scripts', $repairs, 'enqueue' );
+    $this->loader->add_filter( 'script_loader_tag', $repairs, 'script_tag', 10, 2 );
+    $this->loader->add_filter( 'autoptimize_filter_js_exclude', $repairs, 'exclude_from_autoptimize' );
+    foreach ( array( 'sgo_js_minify_exclude', 'sgo_javascript_combine_exclude', 'sgo_js_async_exclude' ) as $filter ) {
+      $this->loader->add_filter( $filter, $repairs, 'exclude_handle' );
+    }
   }
 
 	/**

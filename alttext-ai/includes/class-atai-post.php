@@ -133,7 +133,7 @@ class ATAI_Post {
       <label for="atai-generate-button-process-external-checkbox"><?php esc_html_e( 'Include images not in library', 'alttext-ai' ); ?></label>
     </div>
 
-    <div class="mt-1">
+    <div class="atai-mt-1">
       <input
         type="checkbox"
         id="atai-generate-button-keywords-checkbox"
@@ -143,7 +143,7 @@ class ATAI_Post {
 
       <input
         type="text"
-        class="hidden mt-1 w-full placeholder:text-gray-400"
+        class="hidden atai-mt-1 atai-w-full placeholder:atai-text-gray-400"
         data-post-bulk-generate-keywords
         placeholder="keyword1, keyword2"
         maxlength="512"
@@ -165,6 +165,24 @@ class ATAI_Post {
       <span class="atai-update-notice"></span>
     </div>
   <?php
+  }
+
+  private function refreshed_message( $total_images_found, $num_alttext_generated, $num_skipped ) {
+    $message = sprintf( __('[AltText.ai] Refreshed alt text for %d images (%d generated).', 'alttext-ai'), $total_images_found, $num_alttext_generated );
+
+    if ( $num_skipped ) {
+      $message .= ' ' . sprintf(
+        _n(
+          '%d image was skipped because you do not have permission to edit it.',
+          '%d images were skipped because you do not have permission to edit them.',
+          $num_skipped,
+          'alttext-ai'
+        ),
+        $num_skipped
+      );
+    }
+
+    return $message;
   }
 
   /**
@@ -206,6 +224,7 @@ class ATAI_Post {
 
     $total_images_found = count($image_attachment_ids);
     $num_alttext_generated = 0;
+    $num_skipped = 0;
     $no_credits = false;
     $atai_attachment = new ATAI_Attachment();
 
@@ -215,9 +234,13 @@ class ATAI_Post {
 
       // If the alt text is empty or need to overwrite, generate it:
       if ( $overwrite || empty( $alt_text ) ) {
-        $should_generate = true;
-        $ecomm_data = $atai_attachment->get_ecomm_data( $attachment_id, $post_id );
-        $alt_text = $atai_attachment->generate_alt( $attachment_id, null, array( 'keywords' => $keywords, 'explicit_post_id' => $post_id, 'ecomm' => $ecomm_data ) );
+        if ( ATAI_Attachment::can_edit_attachment( $attachment_id ) ) {
+          $should_generate = true;
+          $ecomm_data = $atai_attachment->get_ecomm_data( $attachment_id, $post_id );
+          $alt_text = $atai_attachment->generate_alt( $attachment_id, null, array( 'keywords' => $keywords, 'explicit_post_id' => $post_id, 'ecomm' => $ecomm_data ) );
+        } else {
+          $num_skipped++;
+        }
       }
 
       // Check if generate_alt returned false or an error
@@ -239,7 +262,7 @@ class ATAI_Post {
         $success_msg = sprintf( __('[AltText.ai] You have no more credits available. Go to your account on AltText.ai to get more credits.', 'alttext-ai') );
       }
       else {
-        $success_msg = sprintf( __('[AltText.ai] Refreshed alt text for %d images (%d generated).', 'alttext-ai'), $total_images_found, $num_alttext_generated );
+        $success_msg = $this->refreshed_message( $total_images_found, $num_alttext_generated, $num_skipped );
       }
 
       set_transient( 'atai_enrich_post_content_success', $success_msg, 60 );
@@ -251,7 +274,8 @@ class ATAI_Post {
     return array(
       'status' => 'success',
       'total_images_found' => $total_images_found,
-      'num_alttext_generated' => $num_alttext_generated
+      'num_alttext_generated' => $num_alttext_generated,
+      'num_skipped' => $num_skipped,
     );
   }
 
@@ -311,7 +335,7 @@ class ATAI_Post {
           $total_images_found = $product_response['total_images_found'];
           $num_alttext_generated = $product_response['num_alttext_generated'];
           if ( $is_ajax ) {
-            set_transient( 'atai_enrich_post_content_success', sprintf( __( '[AltText.ai] Refreshed alt text for %d images (%d generated).', 'alttext-ai' ), $total_images_found, $num_alttext_generated ), 60 );
+            set_transient( 'atai_enrich_post_content_success', $this->refreshed_message( $total_images_found, $num_alttext_generated, $product_response['num_skipped'] ), 60 );
             wp_send_json_success();
           }
       } elseif ( $is_ajax ) {
@@ -320,12 +344,13 @@ class ATAI_Post {
           wp_send_json_success();
       }
 
-      return true;
+      return ( isset( $product_response ) && is_array( $product_response ) ) ? $product_response : true;
     }
 
     $atai_attachment = new ATAI_Attachment();
     $total_images_found = 0;
     $num_alttext_generated = 0;
+    $num_skipped = 0;
     $no_credits = false;
     $updated_content = '';
     $img_src_attr = ATAI_Utility::get_setting( 'atai_refresh_src_attr', 'src' );
@@ -373,8 +398,12 @@ class ATAI_Post {
 
           // If the alt text is empty, generate it
           if ( $overwrite || empty( $alt_text ) ) {
-            $should_generate = true;
-            $alt_text = $atai_attachment->generate_alt( $attachment_id, null, array( 'keywords' => $keywords, 'explicit_post_id' => $post_id ) );
+            if ( ATAI_Attachment::can_edit_attachment( $attachment_id ) ) {
+              $should_generate = true;
+              $alt_text = $atai_attachment->generate_alt( $attachment_id, null, array( 'keywords' => $keywords, 'explicit_post_id' => $post_id ) );
+            } else {
+              $num_skipped++;
+            }
           }
         } elseif ( $process_external ) {
           // Extract alt text from the image tag
@@ -406,7 +435,7 @@ class ATAI_Post {
       $src_regex = sprintf('/<img .*?(%s="([^"]*?)")[^>]*?>/i', $img_src_attr);
       $updated_content = preg_replace_callback(
         $src_regex,
-        function( $matches ) use ( $atai_attachment, $overwrite, $process_external, $keywords, $post_id, &$total_images_found, &$num_alttext_generated, &$no_credits ) {
+        function( $matches ) use ( $atai_attachment, $overwrite, $process_external, $keywords, $post_id, &$total_images_found, &$num_alttext_generated, &$num_skipped, &$no_credits ) {
           $img_tag = $matches[0];
           $img_url = $img_url_original = $matches[2]; // The src URL is captured in the second group.
 
@@ -439,8 +468,12 @@ class ATAI_Post {
 
             // If the alt text is empty, generate it
             if ( $overwrite || empty( $alt_text ) ) {
-              $should_generate = true;
-              $alt_text = $atai_attachment->generate_alt( $attachment_id, null, array( 'keywords' => $keywords, 'explicit_post_id' => $post_id ) );
+              if ( ATAI_Attachment::can_edit_attachment( $attachment_id ) ) {
+                $should_generate = true;
+                $alt_text = $atai_attachment->generate_alt( $attachment_id, null, array( 'keywords' => $keywords, 'explicit_post_id' => $post_id ) );
+              } else {
+                $num_skipped++;
+              }
             }
           } elseif ( $process_external ) {
             // Extract alt text from the image tag
@@ -481,12 +514,14 @@ class ATAI_Post {
     if ( isset($product_response) ) {
       $total_images_found += $product_response['total_images_found'];
       $num_alttext_generated += $product_response['num_alttext_generated'];
+      $num_skipped += $product_response['num_skipped'];
     }
 
     // Process page builder images (YOOtheme, etc.)
     $builder_response = $this->process_builder_images( $post_id, $overwrite, $process_external, $keywords );
     $total_images_found += $builder_response['total_images_found'];
     $num_alttext_generated += $builder_response['num_alttext_generated'];
+    $num_skipped += $builder_response['num_skipped'];
     if ( $builder_response['no_credits'] ) {
       $no_credits = true;
     }
@@ -512,7 +547,7 @@ class ATAI_Post {
         $success_msg = sprintf( __('[AltText.ai] You have no more credits available. Go to your account on AltText.ai to get more credits.', 'alttext-ai') );
       }
       else {
-        $success_msg = sprintf( __('[AltText.ai] Refreshed alt text for %d images (%d generated).', 'alttext-ai'), $total_images_found, $num_alttext_generated );
+        $success_msg = $this->refreshed_message( $total_images_found, $num_alttext_generated, $num_skipped );
       }
 
       set_transient( 'atai_enrich_post_content_success', $success_msg, 60 );
@@ -525,6 +560,7 @@ class ATAI_Post {
       'status' => 'success',
       'total_images_found' => $total_images_found,
       'num_alttext_generated' => $num_alttext_generated,
+      'num_skipped' => $num_skipped,
       'no_credits' => $no_credits,
     );
   }
@@ -550,6 +586,7 @@ class ATAI_Post {
 
     $total_images_found = 0;
     $num_alttext_generated = 0;
+    $num_skipped = 0;
     $no_credits = false;
     $saved_post_content = false;
     $atai_attachment = new ATAI_Attachment();
@@ -594,8 +631,12 @@ class ATAI_Post {
           $alt_text = get_post_meta( $image['attachment_id'], '_wp_attachment_image_alt', true );
 
           if ( $overwrite || empty( $alt_text ) ) {
-            $should_generate = true;
-            $alt_text = $atai_attachment->generate_alt( $image['attachment_id'], null, array( 'keywords' => $keywords, 'explicit_post_id' => $post_id ) );
+            if ( ATAI_Attachment::can_edit_attachment( $image['attachment_id'] ) ) {
+              $should_generate = true;
+              $alt_text = $atai_attachment->generate_alt( $image['attachment_id'], null, array( 'keywords' => $keywords, 'explicit_post_id' => $post_id ) );
+            } else {
+              $num_skipped++;
+            }
           }
         } elseif ( $process_external ) {
           $alt_text = $image['current_alt'];
@@ -640,6 +681,7 @@ class ATAI_Post {
     return array(
       'total_images_found'    => $total_images_found,
       'num_alttext_generated' => $num_alttext_generated,
+      'num_skipped'           => $num_skipped,
       'no_credits'            => $no_credits,
       'saved_post_content'    => $saved_post_content,
     );
@@ -726,6 +768,7 @@ class ATAI_Post {
 
     $total_images_found = 0;
     $num_alttext_generated = 0;
+    $num_skipped = 0;
     $overwrite = ATAI_Utility::get_setting( 'atai_bulk_refresh_overwrite' ) === 'yes';
     $include_external = ATAI_Utility::get_setting( 'atai_bulk_refresh_external' ) === 'yes';
 
@@ -740,16 +783,13 @@ class ATAI_Post {
       if ( is_array( $response ) ) {
         $total_images_found += $response['total_images_found'] ?? 0;
         $num_alttext_generated += $response['num_alttext_generated'] ?? 0;
+        $num_skipped += $response['num_skipped'] ?? 0;
       }
 
     }
 
     // Set a transient to show a success notice after page reload
-    $success_msg = sprintf(
-      __('[AltText.ai] Refreshed alt text for %d images (%d generated).', 'alttext-ai'),
-      $total_images_found,
-      $num_alttext_generated
-    );
+    $success_msg = $this->refreshed_message( $total_images_found, $num_alttext_generated, $num_skipped );
     set_transient( 'atai_enrich_post_content_success', $success_msg, 60 );
 
     return $redirect;
@@ -840,12 +880,18 @@ class ATAI_Post {
     // Prime the postmeta cache for all attachment IDs in one query
     update_postmeta_cache( array_unique( array_values( $pending ) ) );
 
+    // AltText.ai reads the marker to tell an alt this filter filled from one saved in the page
+    $marked = ATAI_Site_Health_Sync::has_credential();
+
     // Pass 2: Seek to each bookmarked img and apply alt text
     foreach ( $pending as $bookmark => $attachment_id ) {
       $tags->seek( $bookmark );
       $alt_text = get_post_meta( $attachment_id, '_wp_attachment_image_alt', true );
       if ( ! empty( $alt_text ) ) {
         $tags->set_attribute( 'alt', wp_strip_all_tags( $alt_text ) );
+        if ( $marked ) {
+          $tags->set_attribute( 'data-atai-filled', '1' );
+        }
       }
       $tags->release_bookmark( $bookmark );
     }

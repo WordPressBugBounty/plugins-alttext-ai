@@ -378,7 +378,7 @@ class ATAI_CLI_Command {
 		return $eligible;
 	}
 
-	// keep in sync with ATAI_Attachment::ajax_bulk_generate() so the CLI and dashboard select the same images
+	// keep in sync with ATAI_Selection_Plan::library_filters() so the CLI and dashboard select the same images
 	private function get_wc_scope_sql( $wc_products, $wc_only_featured ) {
 		global $wpdb;
 

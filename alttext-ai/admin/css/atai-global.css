@@ -148,14 +148,6 @@ button.atai-hidden {
   margin-top: 20px;
 }
 
-.atai-card {
-  background-color: #fff;
-  border-radius: 8px;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
-  padding: 24px;
-  margin-bottom: 24px;
-}
-
 .atai-card-header {
   margin-bottom: 20px;
 }
@@ -284,3 +276,50 @@ button.atai-hidden {
     opacity: 0.9;
   }
 }
+
+.atai-credit-notice__body { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: center; padding: 8px 0; }
+.atai-credit-notice__icon { flex-shrink: 0; width: 16px; height: 16px; color: #4b5563; }
+.notice-error .atai-credit-notice__icon { color: #be123c; }
+.notice-warning .atai-credit-notice__icon { color: #b45309; }
+.notice-info .atai-credit-notice__icon { color: #2563eb; }
+.atai-credit-notice__text { flex: 1 1 300px; min-width: 0; }
+.atai-credit-notice__text p { margin: 0; padding: 0; font-size: 14px; line-height: 22px; }
+.atai-credit-notice__text p + p { margin-top: 4px; }
+.atai-credit-notice__actions { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; margin: 0; }
+.atai-credit-notice__actions a, .atai-credit-notice__actions .button-link { font-weight: 500; font-size: 14px; line-height: 22px; }
+.atai-credit-notice__actions form { margin: 0; }
+.atai-credit-notice.is-dismissible { padding-right: 48px; }
+.atai-credit-notice.is-dismissible .atai-credit-notice__body { gap: 8px 16px; }
+.atai-credit-notice.is-dismissible .notice-dismiss { top: 50%; transform: translateY(-50%); }
+.atai-credit-notice--stacked .atai-credit-notice__body { align-items: flex-start; flex-wrap: nowrap; padding: 6px 0; }
+.atai-credit-notice--stacked .atai-credit-notice__icon { margin-top: 3px; }
+.atai-credit-notice--stacked .atai-credit-notice__actions { margin-top: 10px; }
+.atai-credit-notice__waiting { color: #374151; }
+.atai-credit-notice__waiting a { font-weight: 500; }
+.atai-refused-notice { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0 8px; padding: 8px 10px; border: 1px solid rgba(123, 51, 6, 0.15); border-radius: 6px; background: #fffbeb; color: #7b3306; font-size: 13px; line-height: 18px; text-align: left; }
+.atai-refused-notice__icon { display: flex; flex: none; padding-top: 2px; color: #e17100; }
+.atai-refused-notice__icon svg { width: 14px; height: 14px; }
+.atai-refused-notice a { color: inherit; font-weight: 600; text-decoration: underline; }
+.uploader-inline .atai-refused-notice.atai-refused-notice--upload { justify-content: center; align-items: center; gap: 10px; max-width: 620px; margin: 20px auto 0; padding: 10px 14px; border-radius: 8px; font-size: 14px; line-height: 20px; }
+.atai-refused-notice--upload .atai-refused-notice__icon { padding-top: 0; }
+.atai-refused-notice--upload .atai-refused-notice__icon svg { width: 16px; height: 16px; }
+.atai-refused-notice__count { color: #973c00; }
+.attachment-details .setting + .atai-refused-notice { box-sizing: border-box; float: right; clear: both; width: 65%; margin: 6px 1px 0; }
+.attachment-details .atai-refused-notice + .description { box-sizing: border-box; float: right; clear: both; width: 65%; margin: 6px 1px 10px; font-size: 12px; font-style: normal; text-align: left; }
+@media only screen and (max-width: 900px) {
+  .attachment-details .setting + .atai-refused-notice, .attachment-details .atai-refused-notice + .description { float: none; width: 98%; }
+}
+.attachment-details:has(.atai-refused-notice) .atai-generate-button__anchor { pointer-events: none; opacity: 0.5; }
+.atai-update-offer { position: relative; padding: 16px 48px 16px 16px; }
+.atai-update-offer__body { display: flex; gap: 16px; align-items: flex-start; margin: 0; }
+.atai-update-offer__logo { flex: none; }
+.atai-update-offer__text { flex: 1; min-width: 0; }
+.atai-update-offer__text p { margin: 4px 0 0; padding: 0; font-size: 14px; line-height: 22px; color: #374151; }
+.atai-update-offer__text .atai-update-offer__title { margin: 0; font-size: 15px; font-weight: 600; color: #111827; }
+.atai-update-offer__actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.atai-update-offer .notice-dismiss { top: 10px; }
+.atai-page > .wp-header-end { display: none; }
+.atai-page > .notice, .atai-page > div.updated, .atai-page > div.error { margin: 5px 0 15px; }
+.atai-page.atai-flex > .notice, .atai-page.atai-flex > div.updated, .atai-page.atai-flex > div.error { margin: 0; }
+.atai-update-offer .button.atai-update-offer__quiet { border-color: transparent; background: transparent; box-shadow: none; color: #374151; }
+.atai-update-offer .button.atai-update-offer__quiet:hover { background: #e5e7eb; color: #374151; }

@@ -38,40 +38,66 @@ class ATAI_Admin {
 	 */
 	private $version;
 
+	private $settings;
+
 	/**
 	 * Initialize the class and set its properties.
 	 *
 	 * @since    1.0.0
-	 * @param      string    $plugin_name       The name of this plugin.
-	 * @param      string    $version    The version of this plugin.
+	 * @param      string           $plugin_name    The name of this plugin.
+	 * @param      string           $version        The version of this plugin.
+	 * @param      ATAI_Settings    $settings       Knows which admin pages are the plugin's own.
 	 */
-	public function __construct( $plugin_name, $version ) {
+	public function __construct( $plugin_name, $version, $settings ) {
 		$this->plugin_name = $plugin_name;
 		$this->version = $version;
+		$this->settings = $settings;
 	}
 
 	/**
-	 * Register the global stylesheets for all pages.
+	 * Load the media stylesheet and admin script on the plugin's pages and the core screens its features extend.
 	 *
 	 * @since    1.0.0
+	 * @param    string    $hook    The hook suffix of the current admin screen.
 	 */
-	public function enqueue_styles() {
-		wp_enqueue_style( 'atai-global', plugin_dir_url( __FILE__ ) . 'css/atai-global.css', array(), $this->version, 'all' );
+	public function enqueue_assets( $hook ) {
+		if ( $this->settings->is_plugin_page( $hook ) || in_array( $hook, array( 'upload.php', 'post.php', 'post-new.php' ), true ) ) {
+			$this->enqueue_media_assets();
+		} elseif ( 'edit.php' === $hook ) {
+			$this->register_assets();
+			wp_enqueue_script( $this->plugin_name );
+		}
 	}
 
 	/**
-	 * Register the JavaScript for the admin area.
+	 * Follow core's media modal onto any screen that opens it.
 	 *
-	 * @since    1.0.0
+	 * @since    1.11.0
 	 */
-	public function enqueue_scripts() {
-		wp_enqueue_script( $this->plugin_name, plugin_dir_url( __FILE__ ) . 'js/admin.js', array( 'wp-i18n', 'jquery' ), $this->version, true );
+	public function enqueue_media_assets() {
+		$this->register_assets();
+		wp_enqueue_style( 'atai-global' );
+		wp_enqueue_script( $this->plugin_name );
+	}
+
+	public function enqueue_image_block_guard() {
+		if ( function_exists( 'wp_is_client_side_media_processing_enabled' ) && wp_is_client_side_media_processing_enabled() ) {
+			wp_enqueue_script( 'atai-image-block', plugin_dir_url( __FILE__ ) . 'js/image-block.js', array( 'wp-data', 'wp-element', 'wp-hooks', 'wp-upload-media' ), $this->version, true );
+		}
+	}
+
+	private function register_assets() {
+		if ( wp_script_is( $this->plugin_name, 'registered' ) ) {
+			return;
+		}
+
+		wp_register_style( 'atai-global', plugin_dir_url( __FILE__ ) . 'css/atai-global.css', array(), $this->version, 'all' );
+		wp_register_script( $this->plugin_name, plugin_dir_url( __FILE__ ) . 'js/admin.js', array( 'wp-i18n', 'jquery' ), $this->version, true );
     wp_localize_script( $this->plugin_name, 'wp_atai', array(
       'ajax_url'                                => admin_url( 'admin-ajax.php' ),
       'security_insufficient_credits_notice'    => wp_create_nonce( 'atai_insufficient_credits_notice' ),
       'security_single_generate'                => wp_create_nonce( 'atai_single_generate' ),
       'security_edit_history'                   => wp_create_nonce( 'atai_edit_history' ),
-      'security_bulk_generate'                  => wp_create_nonce( 'atai_bulk_generate' ),
       'security_enrich_post_content'            => wp_create_nonce( 'atai_enrich_post_content' ),
       'security_enrich_post_content_transient'  => wp_create_nonce( 'atai_enrich_post_content_transient' ),
       'security_update_toggle'                  => wp_create_nonce( 'atai_update_toggle' ),
@@ -79,6 +105,9 @@ class ATAI_Admin {
       'security_update_public_setting'          => wp_create_nonce( 'atai_update_public_setting' ),
       'security_preview_csv'                    => wp_create_nonce( 'atai_preview_csv' ),
       'security_url_generate'                   => wp_create_nonce( 'atai_url_generate' ),
+      'security_save_preferences'               => wp_create_nonce( 'atai_save_preferences' ),
+      'security_site_checks'                    => wp_create_nonce( 'atai_site_checks' ),
+      'security_checkout'                       => wp_create_nonce( 'atai_checkout' ),
       'can_user_upload_files'                   => current_user_can( 'upload_files' ),
       'should_update_title'                     => ATAI_Utility::get_setting( 'atai_update_title' ),
       'should_update_caption'                   => ATAI_Utility::get_setting( 'atai_update_caption' ),

@@ -1,5 +1,17 @@
 *** AltText.ai Changelog ***
 
+2026-12-07 - version 1.11.1
+* NEW: Connect your AltText.ai account without copying an API key. Setup shows what a full run of your library will cost before you start.
+* NEW: Bulk Generate runs in the background, keeps going after you close the tab, and never charges you twice for the same image.
+* NEW: Run out of credits mid-run? Buy more and the run picks up where it left off.
+* NEW: Every run gets a results page listing each skipped image, why it was skipped, and how to fix it. Export it to CSV.
+* NEW: Site checks confirm your connection, your credits, and that AltText.ai can reach your images. Settings got simpler too.
+* Improved: Bulk runs never overwrite alt text a person wrote.
+* Improved: AltText.ai now adds your prefix and suffix when it generates alt text, so they match your other AltText.ai integrations.
+* Fixed: Images uploaded on WordPress 7.2 now get alt text, and upload notices display correctly.
+* Fixed: Regenerating alt text and CSV sync both skip images you don't have permission to edit.
+* Changed: Requires WordPress 6.0 or later.
+
 2026-10-22 - version 1.10.46
 * Improved: Alt text generation for translated images on Polylang sites is more efficient.
 

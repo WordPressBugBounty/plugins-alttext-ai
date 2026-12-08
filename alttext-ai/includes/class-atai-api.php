@@ -31,6 +31,91 @@ if ( ! function_exists( 'atai_api_error_code' ) ) {
   }
 }
 
+if ( ! function_exists( 'atai_api_base_headers' ) ) {
+  /**
+   * Headers every authenticated API request carries; the installation ID goes only with a consenting site's requests.
+   *
+   * @param string $api_key The API key.
+   *
+   * @return array
+   */
+  function atai_api_base_headers( $api_key ) {
+    $headers = array(
+      'Content-Type' => 'application/json',
+      'X-Api-Key'    => $api_key,
+      'X-Client'     => 'wordpress/' . ATAI_VERSION,
+      'X-Site-Url'   => home_url(),
+    );
+    if ( ATAI_Connect_Service::usage_data_enabled() ) {
+      $installation_id = ATAI_Connect_Service::installation_id();
+      if ( $installation_id ) {
+        $headers['X-Installation-Id'] = $installation_id;
+      }
+    }
+
+    return $headers;
+  }
+}
+
+if ( ! function_exists( 'atai_api_request' ) ) {
+  function atai_api_request( $method, $path, $body = null, $headers = array(), $timeout = 15 ) {
+    $response = wp_remote_request(
+      'https://alttext.ai/api/v1' . $path,
+      array(
+        'method'  => $method,
+        'timeout' => $timeout,
+        'headers' => array_merge( atai_api_base_headers( ATAI_Utility::get_api_key() ), $headers ),
+        'body'    => null === $body ? null : wp_json_encode( $body ),
+      )
+    );
+
+    return array( 'code' => (int) wp_remote_retrieve_response_code( $response ), 'body' => json_decode( wp_remote_retrieve_body( $response ), true ) );
+  }
+}
+
+if ( ! function_exists( 'atai_account_from_response' ) ) {
+  /**
+   * Map a decoded GET /account body to the plugin's account summary.
+   *
+   * `has_summary` is false for an older server without the 1.11 fields, so callers can treat it as unavailable.
+   *
+   * @param array $response Decoded API response body.
+   *
+   * @return array
+   */
+  function atai_account_from_response( $response ) {
+    $has_summary = isset( $response['credits_spendable'] );
+    $account     = array(
+      'plan'          => 'Free Trial',
+      'expires_at'    => 'never',
+      'usage'         => $response['usage'],
+      'quota'         => $response['usage_limit'],
+      'whitelabel'    => ! empty( $response['whitelabel'] ),
+      'available'     => $has_summary ? max( 0, (int) $response['credits_spendable'] ) : max( 0, $response['usage_limit'] - $response['usage'] ),
+      'has_summary'   => $has_summary,
+    );
+
+    if ( ! empty( $response['subscription'] ) ) {
+      $account['plan']       = $response['subscription']['plan_name'];
+      $account['expires_at'] = $response['subscription']['expires_at'];
+    }
+
+    $fields = array( 'account_usage', 'account_usage_limit', 'key_usage', 'key_usage_limit', 'key_usage_resets_at', 'plan_name', 'billing_interval', 'billing_rail', 'renews_at', 'owner_email', 'trial_offer_credits' );
+    foreach ( $fields as $field ) {
+      $account[ $field ] = $response[ $field ] ?? null;
+    }
+    $account['daily_usage'] = is_array( $response['daily_usage'] ?? null ) ? $response['daily_usage'] : array();
+
+    return $account;
+  }
+}
+
+if ( ! function_exists( 'atai_api_headers' ) ) {
+  function atai_api_headers( $api_key ) {
+    return atai_api_base_headers( $api_key );
+  }
+}
+
 /**
  * The API management class.
  *
@@ -93,12 +178,7 @@ class ATAI_API {
     $response = wp_remote_get(
       $this->base_url . '/account',
       array(
-        'headers'       => array(
-          'Content-Type'  => 'application/json',
-          'X-Api-Key'     => $this->api_key,
-          'X-Client'      => 'wordpress/' . ATAI_VERSION,
-          'X-Site-Url'    => home_url()
-        ),
+        'headers'       => atai_api_headers( $this->api_key ),
         'timeout'       => 15
       )
     );
@@ -123,26 +203,7 @@ class ATAI_API {
       return false;
     }
 
-    $account = array(
-      'plan'          => 'Free Trial',
-      'expires_at'    => 'never',
-      'usage'         => $response['usage'],
-      'quota'         => $response['usage_limit'],
-      'whitelabel'    => $response['whitelabel'] ?? false,
-      'available'     => ( $response['usage_limit'] > $response['usage'] ) ? $response['usage_limit'] - $response['usage'] : 0,
-    );
-
-    // Plan is other than Free Trial
-    if ( $response['subscription'] !== null ) {
-      $account['plan']        = $response['subscription']['plan_name'];
-      $account['expires_at']  = $response['subscription']['expires_at'];
-    }
-
-    if ( $account['available'] > 0 ) {
-      delete_transient( 'atai_insufficient_credits' );
-    }
-
-    return $account;
+    return atai_account_from_response( $response );
   }
 
   /**
@@ -158,6 +219,45 @@ class ATAI_API {
   }
 
   /**
+   * Fetch the site health verification tokens the account holds for this site.
+   *
+   * @since 1.11.1
+   * @access public
+   *
+   * @return array|false Tokens, an empty array when the key is refused, or false when the request failed.
+   */
+  public function get_site_verification_tokens() {
+    $response = wp_remote_get(
+      add_query_arg( 'site_url', rawurlencode( home_url() ), $this->base_url . '/site_health/verification_tokens' ),
+      array(
+        'headers'       => atai_api_headers( $this->api_key ),
+        'timeout'       => 15
+      )
+    );
+
+    if ( ! is_array( $response ) || is_wp_error( $response ) ) {
+      return false;
+    }
+
+    $response_code = (int) wp_remote_retrieve_response_code( $response );
+    $response_body = json_decode( wp_remote_retrieve_body( $response ), true );
+    $key_refused   = in_array( atai_api_error_code( $response_body ), array( 'invalid_api_key', 'api_key_revoked', 'out_of_scope' ), true );
+    if ( $response_code === 403 && $key_refused ) {
+      return array();
+    }
+
+    if ( substr( (string) $response_code, 0, 1 ) != '2' ) {
+      return false;
+    }
+
+    if ( ! is_array( $response_body ) || ! isset( $response_body['verification_tokens'] ) || ! is_array( $response_body['verification_tokens'] ) ) {
+      return false;
+    }
+
+    return array_values( array_filter( $response_body['verification_tokens'], 'is_string' ) );
+  }
+
+  /**
    * Get alt text for image.
    *
    * @since 1.0.0
@@ -168,11 +268,13 @@ class ATAI_API {
    * @param array       $api_options    API request options.
    * @param int|null    $response_code  HTTP response code (passed by reference).
    * @param string|null $error_code     Structured API error code (passed by reference).
+   * @param mixed       $response_body  Decoded response body (passed by reference).
    *
    * @return array|string|false
    */
-  public function create_image( $attachment_id, $attachment_url, $api_options, &$response_code, &$error_code = null ) {
-    $error_code = null;
+  public function create_image( $attachment_id, $attachment_url, $api_options, &$response_code, &$error_code = null, &$response_body = null ) {
+    $error_code    = null;
+    $response_body = null;
 
     if ( empty($attachment_id) || ATAI_Utility::get_setting( 'atai_public' ) === 'yes' ) {
       // If the site is public, get ALT by sending the image URL to the server
@@ -228,17 +330,16 @@ class ATAI_API {
       }
     }
 
+    if ( isset( $api_options['asset_id'] ) ) {
+      $body['image']['asset_id'] = $api_options['asset_id'];
+      unset( $api_options['asset_id'] );
+    }
     $body = array_merge( $body, $api_options );
     $timeout_secs = intval(ATAI_Utility::get_setting( 'atai_timeout', 20 ));
     $response = wp_remote_post(
       $this->base_url . '/images',
       array(
-        'headers'       => array(
-          'Content-Type'  => 'application/json',
-          'X-Api-Key'     => $this->api_key,
-          'X-Client'      => 'wordpress/' . ATAI_VERSION,
-          'X-Site-Url'    => home_url()
-        ),
+        'headers'       => atai_api_headers( $this->api_key ),
         'timeout' => $timeout_secs,
         'body'          => wp_json_encode( $body )
       )
@@ -290,10 +391,6 @@ class ATAI_API {
             esc_html( $error_message )
           )
         );
-
-        if ( ATAI_Utility::get_setting( 'atai_no_credit_warning' ) != 'yes' ) {
-          set_transient( 'atai_insufficient_credits', TRUE, MONTH_IN_SECONDS );
-        }
 
         return 'insufficient_credits';
       }

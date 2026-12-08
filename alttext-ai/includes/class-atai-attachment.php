@@ -33,6 +33,10 @@
  * @author     AltText.ai <info@alttext.ai>
  */
 class ATAI_Attachment {
+  public const RECOVER_UPLOADS_HOOK = 'atai_recover_client_uploads';
+  private const UPLOAD_RECOVERY_GRACE = 15 * MINUTE_IN_SECONDS;
+  private const PENDING_UPLOAD_META = '_atai_pending_client_upload';
+
   /**
    * Track attachment IDs that have been processed for alt text generation
    * in the current request. Prevents duplicate API calls from race conditions
@@ -42,6 +46,21 @@ class ATAI_Attachment {
    * @var array
    */
   private static $processed_attachments = array();
+
+  /**
+   * The last generation request's HTTP code, error code and decoded body; null when no request was attempted.
+   *
+   * @since 1.11.0
+   * @var array|null
+   */
+  public $last_response = null;
+
+  /**
+   * One paid request per call, whatever the atai_max_retries filter says.
+   *
+   * @var bool
+   */
+  public $single_attempt = false;
 
   /**
    * Normalize and validate a language code.
@@ -107,10 +126,14 @@ class ATAI_Attachment {
    *
    *                                 Note: Global 'atai_force_lang' setting will override 'lang' if enabled.
    *
+   * @param callable|null $may_write Called with the attachment ID, final alt text and API response before anything is written;
+   *                                 any value but true is returned instead of writing.
+   *
    * @return string|false|WP_Error  Generated alt text string on success; false, WP_Error, or error code string on failure.
    *                                 Known error codes: 'insufficient_credits', 'url_access_error'.
    */
-  public function generate_alt( $attachment_id, $attachment_url = null, $options = [] ) {
+  public function generate_alt( $attachment_id, $attachment_url = null, $options = [], $may_write = null ) {
+    $this->last_response = null;
     $api_key = ATAI_Utility::get_api_key();
 
     // Bail early if no API key
@@ -148,9 +171,25 @@ class ATAI_Attachment {
       $api_options['model_name'] = $model_name;
     }
 
+    $alt_prefix = ATAI_Utility::get_setting('atai_alt_prefix');
+    $alt_suffix = ATAI_Utility::get_setting('atai_alt_suffix');
+    $affix_no_space = ATAI_Utility::get_setting( 'atai_alt_affix_no_space' ) === 'yes';
+
+    // the api rejects a longer affix with a 422, so that one stays local-only
+    $max_api_affix_length = 100;
+    foreach ( array( 'alt_prefix' => $alt_prefix, 'alt_suffix' => $alt_suffix ) as $affix_key => $affix ) {
+      $affix = is_string( $affix ) ? trim( $affix ) : '';
+      if ( '' !== $affix && mb_strlen( $affix, 'UTF-8' ) <= $max_api_affix_length ) {
+        $api_options[ $affix_key ] = $affix;
+      }
+    }
+
+    if ( isset( $api_options['alt_prefix'] ) || isset( $api_options['alt_suffix'] ) ) {
+      $api_options['affix_space'] = ! $affix_no_space;
+    }
+
     if ( $attachment_id ) {
-      $attachment_url = wp_get_attachment_image_url( $attachment_id, 'full' );
-      $attachment_url = apply_filters( 'atai_attachment_url', $attachment_url, $attachment_id );
+      $attachment_url = self::image_url( $attachment_id );
       if ( empty($api_options['ecomm']) ) {
         $api_options['ecomm'] = $this->get_ecomm_data( $attachment_id );
       }
@@ -212,14 +251,15 @@ class ATAI_Attachment {
 
     $api            = new ATAI_API( $api_key );
     $response_code = null;
-    $max_retries = apply_filters( 'atai_max_retries', 3 ); // Default 3 retries for admin-AJAX responsiveness
+    $max_retries = $this->single_attempt ? 1 : apply_filters( 'atai_max_retries', 3 ); // Default 3 retries for admin-AJAX responsiveness
     $delay = 1; // 1 second
     $start_time = microtime( true );
     $time_budget = apply_filters( 'atai_retry_time_budget', 12 ); // Maximum seconds for all retries
 
     for ($attempt = 0; $attempt < $max_retries; $attempt++) {
       $api_error_code = null;
-      $response = $api->create_image( $attachment_id, $attachment_url, $api_options, $response_code, $api_error_code );
+      $response_body  = null;
+      $response = $api->create_image( $attachment_id, $attachment_url, $api_options, $response_code, $api_error_code, $response_body );
 
       // The API uses 422 for all image errors, but its structured error code
       // distinguishes fetch failures from permanent validation failures.
@@ -262,26 +302,69 @@ class ATAI_Attachment {
       }
     }
 
+    $this->last_response = array( 'code' => $response_code, 'error_code' => $api_error_code, 'body' => $response_body );
     if ( ! is_array( $response ) ) {
       return $response;
     }
 
+    return $this->apply_generated( $attachment_id, $response, $may_write );
+  }
+
+  // no current user means wp-cli or cron, which are trusted callers
+  public static function can_edit_attachment( $attachment_id ) {
+    if ( ! get_current_user_id() ) {
+      return true;
+    }
+
+    return current_user_can( 'edit_post', (int) $attachment_id );
+  }
+
+  public function apply_generated( $attachment_id, $response, $may_write = null ) {
     $alt_text = $response['alt_text'];
-    $alt_prefix = ATAI_Utility::get_setting('atai_alt_prefix');
-    $alt_suffix = ATAI_Utility::get_setting('atai_alt_suffix');
+    $applied_formatting = isset( $response['formatting'] ) && is_array( $response['formatting'] ) ? $response['formatting'] : array();
+    $alt_prefix = ATAI_Utility::get_setting( 'atai_alt_prefix' );
+    $alt_suffix = ATAI_Utility::get_setting( 'atai_alt_suffix' );
+    $affix_no_space = ATAI_Utility::get_setting( 'atai_alt_affix_no_space' ) === 'yes';
 
-    $affix_separator = ATAI_Utility::get_setting( 'atai_alt_affix_no_space' ) === 'yes' ? '' : ' ';
+    $affix_separator = $affix_no_space ? '' : ' ';
 
-    if ( ! empty( $alt_prefix ) ) {
+    if ( ! empty( $alt_prefix ) && ! isset( $applied_formatting['alt_prefix'] ) ) {
       $alt_text = trim( $alt_prefix ) . $affix_separator . $alt_text;
     }
 
-    if ( ! empty( $alt_suffix ) ) {
+    if ( ! empty( $alt_suffix ) && ! isset( $applied_formatting['alt_suffix'] ) ) {
       $alt_text = $alt_text . $affix_separator . trim( $alt_suffix );
     }
 
+    $verdict = $may_write ? call_user_func( $may_write, $attachment_id, $alt_text, $response ) : true;
+    if ( true !== $verdict ) {
+      return $verdict;
+    }
+
+    $write = function () use ( $attachment_id, $alt_text, $response, $may_write ) {
+      if ( $may_write ) {
+        $verdict = call_user_func( $may_write, $attachment_id, $alt_text, $response );
+        if ( true !== $verdict ) {
+          return $verdict;
+        }
+      }
+      update_post_meta( $attachment_id, '_wp_attachment_image_alt', wp_slash( $alt_text ) );
+      wp_cache_delete( $attachment_id, 'post_meta' );
+      if ( $attachment_id && get_post_meta( $attachment_id, '_wp_attachment_image_alt', true ) !== $alt_text ) {
+        return $may_write ? 'write_failed' : false;
+      }
+      ATAI_Selection_Plan::remember_generated( $attachment_id );
+      wp_cache_delete( $attachment_id, 'post_meta' );
+      if ( $may_write && ATAI_Selection_Plan::fingerprint( $alt_text ) !== get_post_meta( $attachment_id, ATAI_Selection_Plan::FINGERPRINT, true ) ) {
+        return 'write_failed';
+      }
+      return true;
+    };
+    $saved = $may_write ? ATAI_Selection_Plan::with_alt_lock( $attachment_id, $write ) : $write();
+    if ( true !== $saved ) {
+      return is_wp_error( $saved ) ? ( 'atai_alt_storage' === $saved->get_error_code() ? 'write_unavailable' : 'write_failed' ) : $saved;
+    }
     ATAI_Utility::record_atai_asset($attachment_id, $response['asset_id']);
-    update_post_meta( $attachment_id, '_wp_attachment_image_alt', $alt_text );
 
     $post_value_updates = array();
     if ( ATAI_Utility::get_setting( 'atai_update_title' ) === 'yes' ) {
@@ -304,6 +387,76 @@ class ATAI_Attachment {
     do_action( 'atai_alttext_generated', $attachment_id, $alt_text );
 
     return $alt_text;
+  }
+
+  public static function image_url( $attachment_id ) {
+    return apply_filters( 'atai_attachment_url', wp_get_attachment_image_url( $attachment_id, 'full' ), $attachment_id );
+  }
+
+  /**
+   * Media modal alt edits are a person's text, even when identical to what was generated.
+   *
+   * @param int $attachment_id Attachment ID.
+   */
+  public function forget_generated_on_modal_edit( $attachment_id ) {
+    if ( wp_doing_ajax() && isset( $_REQUEST['changes']['alt'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- core verified the save-attachment nonce
+      ATAI_Selection_Plan::mark_human( $attachment_id, wp_strip_all_tags( wp_unslash( $_REQUEST['changes']['alt'] ), true ) );
+    }
+  }
+
+  /**
+   * An alt the full attachment editor changed is a person's text, unless it is the text we generated.
+   *
+   * @param int    $meta_id       Meta ID (unused).
+   * @param int    $attachment_id Attachment ID.
+   * @param string $meta_key      Meta key.
+   * @param mixed  $meta_value    Saved alt text.
+   */
+  public function forget_generated_on_editor_save( $meta_id, $attachment_id, $meta_key, $meta_value ) {
+    // core writes the alt only when the resubmitted field differs, so an untouched legacy alt stays legacy
+    if ( '_wp_attachment_image_alt' !== $meta_key || wp_doing_ajax() || ! isset( $_POST['_wp_attachment_image_alt'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Missing -- core verified the edit-post nonce
+      return;
+    }
+    $saved = trim( (string) $meta_value );
+    if ( '' !== $saved && ATAI_Selection_Plan::fingerprint( $saved ) !== get_post_meta( $attachment_id, ATAI_Selection_Plan::FINGERPRINT, true ) ) {
+      ATAI_Selection_Plan::mark_human( $attachment_id, (string) $meta_value );
+    }
+  }
+
+  public function translation_ids( $attachment_id ) {
+    $ids       = array();
+    $languages = ATAI_Utility::has_wpml() ? $this->filter_wpml_active_languages( apply_filters( 'wpml_active_languages', null ) ) : null;
+    foreach ( is_array( $languages ) ? array_keys( $languages ) : array() as $lang ) {
+      $ids[] = (int) apply_filters( 'wpml_object_id', $attachment_id, 'attachment', false, $lang );
+    }
+    if ( ATAI_Utility::has_polylang() && function_exists( 'pll_languages_list' ) && function_exists( 'pll_get_post' ) ) {
+      foreach ( (array) pll_languages_list() as $lang ) {
+        $ids[] = (int) pll_get_post( $attachment_id, $lang );
+      }
+    }
+
+    return array_values(
+      array_filter(
+        array_unique( $ids ),
+        function ( $id ) use ( $attachment_id ) {
+          return $id && $id !== (int) $attachment_id && 'attachment' === get_post_type( $id ) && 'trash' !== get_post_status( $id );
+        }
+      )
+    );
+  }
+
+  public function wpml_auto_languages() {
+    if ( ATAI_Utility::has_polylang() ) {
+      return null;
+    }
+
+    $active = ATAI_Utility::has_wpml() ? apply_filters( 'wpml_active_languages', null ) : null;
+    if ( ! is_array( $active ) || count( $active ) <= 1 ) {
+      return null;
+    }
+
+    $enabled = $this->filter_wpml_active_languages( $active );
+    return count( $enabled ) === count( $active ) ? null : array_keys( $enabled );
   }
 
   /**
@@ -346,9 +499,18 @@ class ATAI_Attachment {
    * @return boolean  True if eligible, false otherwise.
    */
   public function is_attachment_eligible( $attachment_id, $context = 'generate', $dry_run = false ) {
+    return null === $this->ineligible_reason( $attachment_id, $context, $dry_run );
+  }
+
+  /**
+   * Why an attachment can't be sent for alt text, or null when it can.
+   *
+   * @return string|null One of excluded, type_excluded, unsupported_type, not_found, too_large or too_small.
+   */
+  public function ineligible_reason( $attachment_id, $context = 'generate', $dry_run = false ) {
     // Bypass eligibility checks in test mode
     if ( defined( 'ATAI_TESTING' ) && ATAI_TESTING ) {
-      return true;
+      return null;
     }
 
     // Log errors for actual processing (single or bulk), but not for eligibility checks
@@ -357,7 +519,7 @@ class ATAI_Attachment {
     /** Check user-defined filter for eligibility. Bail early if this attachment is not eligible. **/
     $custom_skip = apply_filters( 'atai_skip_attachment', false, $attachment_id );
     if ( $custom_skip ) {
-      return false;
+      return 'excluded';
     }
 
     /** Check if attachment should be excluded based on parent post type. **/
@@ -376,7 +538,7 @@ class ATAI_Attachment {
           )
         );
       }
-      return false;
+      return 'excluded';
     }
 
     $meta = wp_get_attachment_metadata( $attachment_id );
@@ -481,7 +643,7 @@ class ATAI_Attachment {
             )
           );
         }
-        return false; // This image extension is not in their whitelist of allowed extensions
+        return 'type_excluded';
       }
     }
 
@@ -497,7 +659,7 @@ class ATAI_Attachment {
           )
         );
       }
-      return false;
+      return 'unsupported_type';
     }
 
     // SVGs often have metadata issues that prevent size detection, skip this check for them
@@ -513,7 +675,7 @@ class ATAI_Attachment {
           )
         );
       }
-      return false;
+      return 'not_found';
     }
 
     if ($size > 16) {
@@ -528,7 +690,7 @@ class ATAI_Attachment {
           )
         );
       }
-      return false;
+      return 'too_large';
     }
 
     if (!$is_svg && ($width < 50 || $height < 50)) {
@@ -545,10 +707,10 @@ class ATAI_Attachment {
           )
         );
       }
-      return false;
+      return 'too_small';
     }
 
-    return true;
+    return null;
   }
 
   /**
@@ -1113,6 +1275,139 @@ SQL;
    *                     to avoid race conditions with WPML metadata initialization.
    */
   public function add_attachment( $attachment_id ) {
+    if ( metadata_exists( 'post', $attachment_id, self::PENDING_UPLOAD_META ) ) {
+      $this->schedule_client_upload_recovery();
+      return;
+    }
+
+    $this->generate_for_new_attachment( $attachment_id );
+  }
+
+  public function defer_client_upload_generation( $post, $request ) {
+    if ( is_wp_error( $post ) || 'POST' !== $request->get_method() || '/wp/v2/media' !== $request->get_route() || false !== $request['generate_sub_sizes'] ) {
+      return $post;
+    }
+    if ( function_exists( 'wp_is_client_side_media_processing_enabled' ) && wp_is_client_side_media_processing_enabled() && $this->automatic_upload_generation_enabled() ) {
+      $post->meta_input[ self::PENDING_UPLOAD_META ] = time();
+    }
+    return $post;
+  }
+
+  public function schedule_client_upload_recovery() {
+    if ( function_exists( 'wp_is_client_side_media_processing_enabled' ) && ! wp_next_scheduled( self::RECOVER_UPLOADS_HOOK ) && $this->automatic_upload_generation_enabled() ) {
+      wp_schedule_event( time() + self::UPLOAD_RECOVERY_GRACE, 'hourly', self::RECOVER_UPLOADS_HOOK );
+    }
+  }
+
+  public function recover_client_uploads() {
+    if ( ! $this->automatic_upload_generation_enabled() ) {
+      return;
+    }
+
+    $ids = get_posts( array(
+      'post_type'      => 'attachment',
+      'post_status'    => 'inherit',
+      'fields'         => 'ids',
+      'posts_per_page' => 5,
+      'meta_key'       => self::PENDING_UPLOAD_META,
+      'meta_value'     => time() - self::UPLOAD_RECOVERY_GRACE,
+      'meta_compare'   => '<=',
+      'meta_type'      => 'NUMERIC',
+      'orderby'        => array( 'meta_value_num' => 'ASC', 'ID' => 'ASC' ),
+    ) );
+    foreach ( $ids as $attachment_id ) {
+      if ( $this->claim_client_upload( $attachment_id ) ) {
+        $this->generate_for_new_attachment( $attachment_id, array( $this, 'can_generate_for_finalized_upload' ) );
+      }
+    }
+  }
+
+  private function automatic_upload_generation_enabled() {
+    return 'no' !== ATAI_Utility::get_setting( 'atai_enabled', 'yes' ) && ATAI_Utility::get_api_key();
+  }
+
+  private function claim_client_upload( $attachment_id ) {
+    if ( ! metadata_exists( 'post', $attachment_id, self::PENDING_UPLOAD_META ) ) {
+      return false;
+    }
+
+    // finalize and recovery claim under the same lock before making an api call
+    return true === ATAI_Selection_Plan::with_alt_lock( $attachment_id, function () use ( $attachment_id ) {
+      if ( ! delete_post_meta( $attachment_id, self::PENDING_UPLOAD_META ) ) {
+        return null;
+      }
+      return $this->can_generate_for_finalized_upload( $attachment_id ) ? true : null;
+    } );
+  }
+
+  public function generate_after_client_upload( $response, $handler, $request ) {
+    if ( ! $response instanceof WP_REST_Response || 200 !== $response->get_status() || 'POST' !== $request->get_method() || ! preg_match( '#^/wp/v2/media/(\d+)/finalize$#', $request->get_route(), $route ) ) {
+      return $response;
+    }
+
+    $callback = $handler['callback'] ?? null;
+    if ( ! is_array( $callback ) || ! ( $callback[0] ?? null ) instanceof WP_REST_Attachments_Controller || 'finalize_item' !== ( $callback[1] ?? null ) ) {
+      return $response;
+    }
+
+    $attachment_id = (int) $route[1];
+    if ( ! $this->automatic_upload_generation_enabled() || ! $this->claim_client_upload( $attachment_id ) ) {
+      return $response;
+    }
+
+    $generated = $this->generate_for_new_attachment( $attachment_id, array( $this, 'can_generate_for_finalized_upload' ) );
+    $data      = $response->get_data();
+    if ( ! is_array( $data ) ) {
+      return $response;
+    }
+    if ( array_key_exists( 'alt_text', $data ) && metadata_exists( 'post', $attachment_id, '_wp_attachment_image_alt' ) ) {
+      $data['alt_text'] = get_post_meta( $attachment_id, '_wp_attachment_image_alt', true );
+    }
+
+    $post = $generated ? get_post( $attachment_id ) : null;
+    if ( $post ) {
+      foreach ( array( 'title' => 'post_title', 'caption' => 'post_excerpt', 'description' => 'post_content' ) as $field => $property ) {
+        if ( ! is_array( $data[ $field ] ?? null ) || 'yes' !== ATAI_Utility::get_setting( 'atai_update_' . $field ) ) {
+          continue;
+        }
+        if ( array_key_exists( 'raw', $data[ $field ] ) ) {
+          $data[ $field ]['raw'] = $post->$property;
+        }
+        if ( array_key_exists( 'rendered', $data[ $field ] ) ) {
+          $data[ $field ]['rendered'] = $this->render_upload_field( $field, $post, $callback[0] );
+        }
+      }
+    }
+
+    $response->set_data( $data );
+    return $response;
+  }
+
+  private function render_upload_field( $field, $post, $controller ) {
+    if ( 'caption' === $field ) {
+      return apply_filters( 'the_excerpt', apply_filters( 'get_the_excerpt', $post->post_excerpt, $post ) );
+    }
+    if ( 'description' === $field ) {
+      return apply_filters( 'the_content', $post->post_content );
+    }
+
+    $format = array( $controller, 'protected_title_format' );
+    add_filter( 'protected_title_format', $format );
+    add_filter( 'private_title_format', $format );
+    try {
+      return get_the_title( $post->ID );
+    } finally {
+      remove_filter( 'protected_title_format', $format );
+      remove_filter( 'private_title_format', $format );
+    }
+  }
+
+  private function can_generate_for_finalized_upload( $attachment_id ) {
+    $post = get_post( $attachment_id );
+    return $post && 'attachment' === $post->post_type && 'trash' !== $post->post_status && ! metadata_exists( 'post', $attachment_id, '_wp_attachment_image_alt' );
+  }
+
+  private function generate_for_new_attachment( $attachment_id, $may_write = null ) {
     if ( ATAI_Utility::get_setting( 'atai_enabled', 'yes' ) === 'no' ) {
       return;
     }
@@ -1123,8 +1418,10 @@ SQL;
     }
 
     // Generate alt text for primary attachment (skip if its language is excluded)
-    if ( $this->should_auto_process_wpml_attachment( $attachment_id ) ) {
-      $this->generate_alt( $attachment_id );
+    $generated = $this->should_auto_process_wpml_attachment( $attachment_id ) ? $this->generate_alt( $attachment_id, null, array(), $may_write ) : null;
+    if ( 'insufficient_credits' === $generated ) {
+      update_post_meta( $attachment_id, ATAI_Settings::REFUSED_META, 'no_credits' );
+      ATAI_Settings::forget_account();
     }
 
     // Process WPML translations if applicable (has its own language filtering)
@@ -1132,6 +1429,21 @@ SQL;
 
     // Process Polylang translations if applicable
     $this->process_polylang_translations( $attachment_id );
+
+    return ! $this->is_generation_error( $generated ) && ! in_array( $generated, array( 'write_failed', 'write_unavailable' ), true );
+  }
+
+  public function flag_refused_upload( $response, $attachment ) {
+    if ( ! get_post_meta( $attachment->ID, ATAI_Settings::REFUSED_META, true ) || '' !== trim( (string) ( $response['alt'] ?? '' ) ) ) {
+      return $response;
+    }
+
+    $notice = ( new ATAI_Settings( ATAI_VERSION ) )->credit_notice( false );
+    if ( $notice && $notice['out'] ) {
+      $response['atai_refused'] = array( 'credits_url' => $notice['credits_url'] );
+    }
+
+    return $response;
   }
 
   /**
@@ -1406,423 +1718,6 @@ SQL;
     );
   }
 
-
-  /**
-   * Generate alt text in bulk
-   *
-   * @since 1.0.0
-   * @access public
-   */
-  public function ajax_bulk_generate() {
-    check_ajax_referer( 'atai_bulk_generate', 'security' );
-
-    // Check permissions
-    $this->check_attachment_permissions();
-    
-
-    // Conservative memory management - only increase if needed
-    $current_memory = ini_get('memory_limit');
-    if ($current_memory !== '-1' && $current_memory !== 'unlimited') {
-      // Simple check: if current limit looks low, increase to 128M
-      $current_numeric = (int) $current_memory;
-      if ($current_numeric > 0 && $current_numeric < 128) {
-        @ini_set('memory_limit', '128M');
-      }
-    }
-    
-    // Allow user abort to prevent runaway processes
-    ignore_user_abort(false);
-    
-    // Reset execution time for this batch
-    if (function_exists('set_time_limit')) {
-      @set_time_limit(60);
-    }
-
-    global $wpdb;
-    $post_id = absint( $_REQUEST['post_id'] ?? 0 );
-    $last_post_id = absint( $_REQUEST['last_post_id'] ?? 0 );
-    $query_limit = min( max( absint( $_REQUEST['posts_per_page'] ?? 0 ), 1 ), 5 ); // 5 images per batch max
-    $keywords = is_array($_REQUEST['keywords'] ?? null) ? array_map('sanitize_text_field', $_REQUEST['keywords']) : [];
-    $negative_keywords = is_array($_REQUEST['negativeKeywords'] ?? null) ? array_map('sanitize_text_field', $_REQUEST['negativeKeywords']) : [];
-    $mode = sanitize_text_field( $_REQUEST['mode'] ?? 'missing' );
-    $only_attached = sanitize_text_field( $_REQUEST['onlyAttached'] ?? '0' );
-    $only_new = sanitize_text_field( $_REQUEST['onlyNew'] ?? '0' );
-    $wc_products = sanitize_text_field( $_REQUEST['wcProducts'] ?? '0' );
-    $wc_only_featured = sanitize_text_field( $_REQUEST['wcOnlyFeatured'] ?? '0' );
-    $batch_id = sanitize_text_field( $_REQUEST['batchId'] ?? '0' );
-    $images_successful = $images_skipped = $loop_count = 0;
-    $processed_ids = array(); // Track processed IDs for bulk-select cleanup
-    $wpml_processed_ids = array(); // Track WPML translation IDs to prevent double-processing
-    $polylang_processed_ids = array(); // Track Polylang translation IDs to prevent double-processing
-    
-    
-    // Get accumulated skip reasons from previous batches
-    $skip_reasons = get_transient('atai_bulk_skip_reasons_' . get_current_user_id()) ?: array();
-    $redirect_url = admin_url( 'admin.php?page=atai-bulk-generate' );
-    $recursive = true;
-
-    if ( $mode === 'all' ) {
-      $images_to_update_sql = <<<SQL
-SELECT p.ID as post_id
-FROM {$wpdb->posts} p
-WHERE p.ID > %d
-  AND (p.post_mime_type LIKE 'image/%')
-  AND p.post_type = 'attachment'
-  AND (p.post_status = 'inherit')
-SQL;
-    } else {
-      // Default to 'missing' mode
-      // Processes images that are missing alt text
-      $images_to_update_sql = <<<SQL
-SELECT p.ID as post_id
-FROM {$wpdb->posts} p
-    LEFT JOIN {$wpdb->postmeta} AS pm
-       ON (p.ID = pm.post_id AND pm.meta_key = '_wp_attachment_image_alt')
-WHERE p.ID > %d
-  AND (p.post_mime_type LIKE 'image/%')
-  AND (pm.post_id IS NULL OR TRIM(COALESCE(pm.meta_value, '')) = '')
-  AND p.post_type = 'attachment'
-  AND (p.post_status = 'inherit')
-SQL;
-    }
-
-    if ( $post_id ) {
-      $images_to_update_sql = $images_to_update_sql . $wpdb->prepare(" AND (p.post_parent = %d)", $post_id);
-    }
-    else {
-      if ( $only_attached === '1' ) {
-        $images_to_update_sql = $images_to_update_sql . " AND (p.post_parent > 0)";
-      }
-
-      if ( $only_new === '1' ) {
-        $atai_asset_table = $wpdb->prefix . ATAI_DB_ASSET_TABLE;
-        $images_to_update_sql = $images_to_update_sql . " AND (NOT EXISTS(SELECT 1 FROM {$atai_asset_table} WHERE wp_post_id = p.ID))";
-      }
-
-      if ($wc_products === '1') {
-        $images_to_update_sql = $images_to_update_sql . " AND (EXISTS(SELECT 1 FROM {$wpdb->posts} p2 WHERE p2.ID = p.post_parent and p2.post_type = 'product'))";
-      }
-
-      if ($wc_only_featured === '1') {
-        $images_to_update_sql = $images_to_update_sql . " AND (EXISTS(SELECT 1 FROM {$wpdb->postmeta} pm2 WHERE pm2.post_id = p.post_parent and pm2.meta_key = '_thumbnail_id' and CAST(pm2.meta_value as UNSIGNED) = p.ID))";
-      }
-
-      // Exclude images attached to specific post types
-      $excluded_post_types = ATAI_Utility::get_setting( 'atai_excluded_post_types' );
-      if ( ! empty( $excluded_post_types ) ) {
-        $post_types = array_map( 'trim', explode( ',', $excluded_post_types ) );
-        $post_types_placeholders = implode( ',', array_fill( 0, count( $post_types ), '%s' ) );
-        $images_to_update_sql = $images_to_update_sql . " AND (p.post_parent = 0 OR NOT EXISTS(SELECT 1 FROM {$wpdb->posts} p3 WHERE p3.ID = p.post_parent AND p3.post_type IN ($post_types_placeholders)))";
-      }
-    }
-
-    if ( $mode === 'bulk-select' ) {
-      $images_to_update = get_transient( 'alttext_bulk_select_generate_' . $batch_id );
-      
-      if ( ! is_array( $images_to_update ) ) {
-        $images_to_update = [];
-      }
-      
-      // Debug: Log what we found in the transient
-
-      if ( $url = get_transient( 'alttext_bulk_select_generate_redirect_' . $batch_id ) ) {
-        $redirect_url = $url;
-      }
-    } else {
-      $images_to_update_sql = $images_to_update_sql . " GROUP BY p.ID ORDER BY p.ID LIMIT %d";
-      
-      // Handle prepared statement with excluded post types
-      $prepare_params = array( $last_post_id ); // Add last_post_id parameter
-      if ( ! empty( $excluded_post_types ) ) {
-        $prepare_params = array_merge( array( $last_post_id ), $post_types, array( $query_limit ) );
-      } else {
-        $prepare_params = array( $last_post_id, $query_limit );
-      }
-      
-      // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,,WordPress.DB.PreparedSQL.NotPrepared
-      $images_to_update = $wpdb->get_results( $wpdb->prepare( $images_to_update_sql, $prepare_params ) );
-    }
-
-
-    
-    if ( count( $images_to_update ) == 0 ) {
-      // Get final accumulated skip reasons
-      $final_skip_reasons = get_transient('atai_bulk_skip_reasons_' . get_current_user_id()) ?: array();
-      
-      // Clean up the transient
-      delete_transient('atai_bulk_skip_reasons_' . get_current_user_id());
-      
-      
-      // Determine appropriate completion message based on context
-      $completion_message = $last_post_id > 0 
-        ? __( 'Bulk generation complete! All remaining images have been processed.', 'alttext-ai' )
-        : __( 'All images already have alt text or are not eligible for processing.', 'alttext-ai' );
-      
-      // Build skip reasons subtitle
-      $subtitle = '';
-      $total_skipped = array_sum($final_skip_reasons);
-      if ( $total_skipped > 0 ) {
-        $reason_messages = array();
-        if ( isset( $final_skip_reasons['ineligible'] ) && $final_skip_reasons['ineligible'] > 0 ) {
-          $reason_messages[] = sprintf(__('%d ineligible (size/format/settings)', 'alttext-ai'), $final_skip_reasons['ineligible']);
-        }
-        if ( isset( $final_skip_reasons['not_permitted'] ) && $final_skip_reasons['not_permitted'] > 0 ) {
-          $reason_messages[] = sprintf(__('%d you do not have permission to edit', 'alttext-ai'), $final_skip_reasons['not_permitted']);
-        }
-        if ( isset( $final_skip_reasons['api_error'] ) && $final_skip_reasons['api_error'] > 0 ) {
-          $reason_messages[] = sprintf(__('%d API errors', 'alttext-ai'), $final_skip_reasons['api_error']);
-        }
-        if ( isset( $final_skip_reasons['generation_failed'] ) && $final_skip_reasons['generation_failed'] > 0 ) {
-          $reason_messages[] = sprintf(__('%d generation failures', 'alttext-ai'), $final_skip_reasons['generation_failed']);
-        }
-        if ( isset( $final_skip_reasons['wpml_language_filtered'] ) && $final_skip_reasons['wpml_language_filtered'] > 0 ) {
-          $reason_messages[] = sprintf(__('%d skipped by WPML language filter', 'alttext-ai'), $final_skip_reasons['wpml_language_filtered']);
-        }
-        
-        if ( ! empty( $reason_messages ) ) {
-          $subtitle = sprintf(__('Skip reasons: %s', 'alttext-ai'), implode(', ', $reason_messages));
-        }
-      }
-        
-      wp_send_json( array(
-        'status' => 'success',
-        'message' => $completion_message,
-        'subtitle' => $subtitle,
-        'process_count'   => 0,
-        'success_count'   => 0,
-        'last_post_id' => $last_post_id,
-        'recursive' => false,
-        'redirect_url' => $redirect_url,
-      ) );
-    }
-
-
-    foreach ( $images_to_update as $image ) {
-      $attachment_id = absint( ( $mode === 'bulk-select' ) ? $image : $image->post_id );
-
-      if ( defined( 'ATAI_BULK_DEBUG' ) ) {
-        ATAI_Utility::log_error( sprintf("BulkGenerate: Attachment ID %d", $attachment_id) );
-      }
-
-      if ( ! current_user_can( 'edit_post', $attachment_id ) ) {
-        $images_skipped++;
-        $last_post_id = $attachment_id;
-        $skip_reasons['not_permitted'] = ( $skip_reasons['not_permitted'] ?? 0 ) + 1;
-
-        if ( $mode === 'bulk-select' ) {
-          $processed_ids[] = $attachment_id;
-        }
-
-        if ( ++$loop_count >= $query_limit ) {
-          break;
-        }
-        continue;
-      }
-
-      // Skip if already processed as WPML translation (prevents double-processing)
-      if ( in_array( $attachment_id, $wpml_processed_ids, true ) ) {
-        // Don't increment images_skipped to avoid double-counting in stats
-        $skip_reasons['wpml_already_processed'] = ($skip_reasons['wpml_already_processed'] ?? 0) + 1;
-        $last_post_id = $attachment_id;
-
-        if ( $mode === 'bulk-select' ) {
-          $processed_ids[] = $attachment_id;
-        }
-
-        if ( ++$loop_count >= $query_limit ) {
-          break;
-        }
-        continue;
-      }
-
-      // Skip if already processed as Polylang translation (prevents double-processing)
-      if ( in_array( $attachment_id, $polylang_processed_ids, true ) ) {
-        // Don't increment images_skipped to avoid double-counting in stats
-        $skip_reasons['polylang_already_processed'] = ($skip_reasons['polylang_already_processed'] ?? 0) + 1;
-        $last_post_id = $attachment_id;
-
-        if ( $mode === 'bulk-select' ) {
-          $processed_ids[] = $attachment_id;
-        }
-
-        if ( ++$loop_count >= $query_limit ) {
-          break;
-        }
-        continue;
-      }
-
-      // Skip if attachment is not eligible
-      if ( ! $this->is_attachment_eligible( $attachment_id, 'bulk' ) ) {
-        $images_skipped++;
-        $last_post_id = $attachment_id;  // IMPORTANT: Update last_post_id to prevent infinite loop
-        
-        // Track skip reason for user feedback
-        $skip_reasons['ineligible'] = ($skip_reasons['ineligible'] ?? 0) + 1;
-        
-        // Log why it was skipped (with minimal detail for bulk operations)
-        if ( defined( 'ATAI_BULK_DEBUG' ) ) {
-          ATAI_Utility::log_error( sprintf("BulkGenerate: Skipped attachment ID %d (not eligible)", $attachment_id) );
-        }
-        
-        if ( $mode === 'bulk-select' ) {
-          // Mark for removal instead of immediate array manipulation
-          $processed_ids[] = $attachment_id;
-        }
-        
-        if ( ++$loop_count >= $query_limit ) {
-          break;
-        }
-        continue;
-      }
-
-      if ( ! $this->should_auto_process_wpml_attachment( $attachment_id ) ) {
-        $images_skipped++;
-        $last_post_id = $attachment_id;
-        $skip_reasons['wpml_language_filtered'] = ( $skip_reasons['wpml_language_filtered'] ?? 0 ) + 1;
-
-        if ( $mode === 'bulk-select' ) {
-          $processed_ids[] = $attachment_id;
-        }
-
-        if ( ++$loop_count >= $query_limit ) {
-          break;
-        }
-        continue;
-      }
-      
-      $response = $this->generate_alt( $attachment_id, null, array( 'keywords' => $keywords, 'negative_keywords' => $negative_keywords ) );
-      
-
-      if ( $response === 'insufficient_credits' ) {
-        
-        wp_send_json( array(
-          'status'      => 'success',
-          'message'     => __( 'Images partially updated (no more credits).', 'alttext-ai' ),
-          'process_count'   => $loop_count,
-          'success_count'   => $images_successful,
-          'last_post_id' => $last_post_id,
-          'recursive'   => false,
-          'redirect_url' => $redirect_url,
-        ) );
-      }
-
-      if ( $response === 'url_access_error' ) {
-        
-        wp_send_json( array(
-          'status'      => 'error',
-          'message'     => __( 'Unable to access image URLs. Your images may be on a private server.', 'alttext-ai' ),
-          'action_required' => 'url_access_fix',
-          'last_post_id' => $attachment_id,  // Use current failing image as the last processed
-        ) );
-      }
-
-      $last_post_id = $attachment_id;
-
-      // generate_alt() returns: string (alt text or error code), WP_Error, or false
-      // Success: non-empty string that isn't an error code
-      // Failure: false, empty string, WP_Error, or error code string
-      $is_error_code = false;
-      if ( is_wp_error( $response ) ) {
-        $is_error_code = true;
-      } elseif ( is_string( $response ) ) {
-        // Known error codes start with common error prefixes or are specific strings
-        $is_error_code = (
-          0 === strpos( $response, 'error_' ) ||
-          0 === strpos( $response, 'invalid_' ) ||
-          in_array( $response, array( 'insufficient_credits', 'url_access_error' ), true )
-        );
-      }
-
-      if ( is_string( $response ) && $response !== '' && ! $is_error_code ) {
-        $images_successful++;
-
-        // Process WPML translations for successfully generated primary images
-        // Note: Translation stats are NOT added to main counters to keep success_count
-        // aligned with process_count (primary attachments only)
-        $wpml_results = $this->process_wpml_translations( $attachment_id, array(
-          'keywords'                => $keywords,
-          'negative_keywords'       => $negative_keywords,
-          'require_edit_permission' => true,
-        ) );
-
-        // Track all WPML translation IDs to prevent double-processing later in the loop
-        if ( ! empty( $wpml_results['processed_ids'] ) ) {
-          $wpml_processed_ids = array_merge( $wpml_processed_ids, array_keys( $wpml_results['processed_ids'] ) );
-        }
-
-        // Process Polylang translations for successfully generated primary images
-        $polylang_results = $this->process_polylang_translations( $attachment_id, array(
-          'keywords'                => $keywords,
-          'negative_keywords'       => $negative_keywords,
-          'require_edit_permission' => true,
-        ) );
-
-        // Track all Polylang translation IDs to prevent double-processing later in the loop
-        if ( ! empty( $polylang_results['processed_ids'] ) ) {
-          $polylang_processed_ids = array_merge( $polylang_processed_ids, array_keys( $polylang_results['processed_ids'] ) );
-        }
-      } else {
-        // API call failed - track the reason
-        $images_skipped++;
-        $skip_reasons['generation_failed'] = ($skip_reasons['generation_failed'] ?? 0) + 1;
-      }
-
-      if ( $mode === 'bulk-select' ) {
-        // Mark for removal instead of immediate array manipulation
-        $processed_ids[] = $attachment_id;
-      }
-
-      if ( ++$loop_count >= $query_limit ) {
-        break;
-      }
-    }
-
-    // Efficient cleanup for bulk-select mode
-    if ( $mode === 'bulk-select' ) {
-      if ( ! empty( $processed_ids ) ) {
-        // Remove processed IDs efficiently
-        $images_to_update = array_diff( $images_to_update, $processed_ids );
-        if ( empty( $images_to_update ) ) {
-          delete_transient( 'alttext_bulk_select_generate_' . $batch_id );
-          delete_transient( 'alttext_bulk_select_generate_redirect_' . $batch_id );
-          $recursive = false;
-        } else {
-          set_transient( 'alttext_bulk_select_generate_' . $batch_id, $images_to_update, 2048 );
-        }
-      }
-      
-      // Clean up processed IDs array to free memory
-      unset( $processed_ids );
-    }
-
-    // Save accumulated skip reasons for next batch (or final display)
-    set_transient('atai_bulk_skip_reasons_' . get_current_user_id(), $skip_reasons, 3600);
-    
-    
-    // Clear process lock when batch completes or we're about to finish
-    
-    // Simple batch message - no skip reasons during processing
-    if ( $images_skipped > 0 ) {
-      $message = sprintf(__('Batch processed: %d updated, %d skipped', 'alttext-ai'), $images_successful, $images_skipped);
-    } else {
-      $message = sprintf(__('Batch processed: %d updated', 'alttext-ai'), $images_successful);
-    }
-
-      
-    
-    wp_send_json( array(
-      'status'          => 'success',
-      'message'         => $message,
-      'subtitle'        => '',
-      'process_count'   => $loop_count,
-      'success_count'   => $images_successful,
-      'skipped_count'   => $images_skipped,
-      'last_post_id'    => $last_post_id,
-      'recursive'       => $recursive,
-      'redirect_url' => $redirect_url,
-    ) );
-  }
-
   /**
    * Generate ALT text for a single image, based on URL-based parameters
    *
@@ -1872,10 +1767,13 @@ SQL;
     // Process WPML translations without applying the automatic language filter.
     $this->process_wpml_translations( $attachment_id, array(
       'respect_wpml_enabled_languages' => false,
+      'require_edit_permission'        => true,
     ) );
 
     // Process Polylang translations
-    $this->process_polylang_translations( $attachment_id );
+    $this->process_polylang_translations( $attachment_id, array(
+      'require_edit_permission' => true,
+    ) );
 
     // Redirect back to edit page
     $redirect_url = wp_get_referer();
@@ -1937,11 +1835,13 @@ SQL;
       $wpml_results = $this->process_wpml_translations( $attachment_id, array(
         'keywords'                       => $keywords,
         'respect_wpml_enabled_languages' => false,
+        'require_edit_permission'        => true,
       ) );
 
       // Process Polylang translations for successfully generated primary image
       $polylang_results = $this->process_polylang_translations( $attachment_id, array(
-        'keywords' => $keywords,
+        'keywords'                => $keywords,
+        'require_edit_permission' => true,
       ) );
 
       wp_send_json( array(
@@ -1987,7 +1887,15 @@ SQL;
       ) );
     }
 
-    update_post_meta( $attachment_id, '_wp_attachment_image_alt', $alt_text );
+    $updated = update_post_meta( $attachment_id, '_wp_attachment_image_alt', $alt_text );
+    ATAI_Selection_Plan::mark_human( $attachment_id );
+    wp_cache_delete( $attachment_id, 'post_meta' );
+    if ( ! $updated && get_post_meta( $attachment_id, '_wp_attachment_image_alt', true ) !== wp_unslash( $alt_text ) ) {
+      wp_send_json( array(
+        'status' => 'error',
+        'message' => __( "Couldn't save this alt text. Your text is kept; press Update to try again.", 'alttext-ai' )
+      ) );
+    }
 
     wp_send_json( array(
       'status' => 'success',
@@ -2081,6 +1989,10 @@ SQL;
       return $redirect;
     }
 
+    if ( ATAI_Bulk_Run::active( ATAI_Bulk_Run::read() ) ) {
+      return add_query_arg( 'atai_run_active', '1', $redirect );
+    }
+
     // Generate a random id to identify the bulk action request
     $batch_id = uniqid();
 
@@ -2102,6 +2014,10 @@ SQL;
    * @access public
    */
   public function render_bulk_select_notice() {
+    if ( isset( $_GET['atai_run_active'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- display only
+      echo '<div class="notice notice-warning is-dismissible"><p>' . esc_html__( 'One bulk run at a time. You can start another when this one finishes or is cancelled.', 'alttext-ai' ) . '</p></div>';
+    }
+
     // Get the count of images that were processed
     $count = get_transient( 'bulk_generate_alt' );
 
@@ -2208,6 +2124,7 @@ SQL;
     }
 
     $images_updated = 0;
+    $images_skipped = 0;
     $filename = $moved_file['file'];
     $handle = fopen( $filename, "r" );
 
@@ -2273,20 +2190,27 @@ SQL;
 
       // Get the attachment ID from the asset ID
       $attachment_id = ATAI_Utility::find_atai_asset($asset_id);
+      $matched_by_url = false;
 
       if ( ! $attachment_id && $image_url_index !== false && isset( $data[$image_url_index] ) ) {
         // If we don't have the attachment ID, try to get it from the URL
         $image_url = $data[$image_url_index];
         $attachment_id = attachment_url_to_postid( $image_url );
-
-        if ( !empty($attachment_id) ) {
-          ATAI_Utility::record_atai_asset($attachment_id, $asset_id);
-        }
+        $matched_by_url = ! empty( $attachment_id );
       }
 
       if ( ! $attachment_id ) {
         // If we still don't have the attachment ID, skip this row
         continue;
+      }
+
+      if ( ! self::can_edit_attachment( $attachment_id ) ) {
+        $images_skipped++;
+        continue;
+      }
+
+      if ( $matched_by_url ) {
+        ATAI_Utility::record_atai_asset($attachment_id, $asset_id);
       }
 
       // Update the ALT text
@@ -2322,7 +2246,7 @@ SQL;
     fclose( $handle );
     unlink( $filename );
 
-    $message = __( '[AltText.ai] No images were matched.', 'alttext-ai' );
+    $message = $images_skipped ? '[AltText.ai]' : __( '[AltText.ai] No images were matched.', 'alttext-ai' );
 
     if ( $images_updated ) {
       $message = sprintf(
@@ -2333,6 +2257,18 @@ SQL;
           'alttext-ai'
         ),
         $images_updated
+      );
+    }
+
+    if ( $images_skipped ) {
+      $message .= ' ' . sprintf(
+        _n(
+          '%d image was skipped because you do not have permission to edit it.',
+          '%d images were skipped because you do not have permission to edit them.',
+          $images_skipped,
+          'alttext-ai'
+        ),
+        $images_skipped
       );
     }
 

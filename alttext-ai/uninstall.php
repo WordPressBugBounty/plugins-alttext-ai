@@ -2,8 +2,7 @@
 /**
  * Fired when the plugin is uninstalled.
  *
- * For more information, see the following discussion:
- * https://github.com/tommcfarlin/WordPress-Plugin-Boilerplate/pull/123#issuecomment-28541913
+ * Reports the uninstall within a two-second budget while the key still exists, then removes only what the plugin owns.
  *
  * @link       https://alttext.ai
  * @since      1.0.0
@@ -16,37 +15,16 @@ if ( ! defined( 'WP_UNINSTALL_PLUGIN' ) ) {
 	exit;
 }
 
-delete_option( 'atai_api_key' );
-delete_option( 'atai_error_logs' );
-delete_option( 'atai_public' );
-delete_option( 'atai_lang' );
-delete_option( 'atai_model_name' );
-delete_option( 'atai_enabled' );
-delete_option( 'atai_ecomm' );
-delete_option( 'atai_ecomm_title' );
-delete_option( 'atai_force_lang' );
-delete_option( 'atai_wpml_enabled_languages' );
-delete_option( 'atai_update_title' );
-delete_option( 'atai_update_caption' );
-delete_option( 'atai_update_description' );
-delete_option( 'atai_alt_prefix' );
-delete_option( 'atai_alt_suffix' );
-delete_option( 'atai_alt_affix_no_space' );
-delete_option( 'atai_type_extensions' );
-delete_option( 'atai_gpt_prompt' );
-delete_option( 'atai_no_credit_warning' );
-delete_option( 'atai_timeout' );
-delete_option( 'atai_keywords_title' );
-delete_option( 'atai_bulk_refresh_overwrite' );
-delete_option( 'atai_bulk_refresh_external' );
-delete_option( 'atai_refresh_src_attr' );
-delete_option( 'atai_wp_generate_metadata' );
-delete_option( 'atai_skip_filenotfound' );
-delete_option( 'atai_woo_marketplace' );
+if ( ! defined( 'ATAI_VERSION' ) ) {
+	define( 'ATAI_VERSION', get_file_data( __DIR__ . '/atai.php', array( 'Version' => 'Version' ) )['Version'] );
+}
 
-// Database cleanup
-global $wpdb;
-$table_name = $wpdb->prefix . 'atai_assets'; // Cannot use plugin constant here
-$wpdb->query( "DROP TABLE IF EXISTS {$table_name};" ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared,WordPress.DB.PreparedSQL.NotPrepared
+require_once __DIR__ . '/includes/class-atai-utility.php';
+require_once __DIR__ . '/includes/class-atai-connect-service.php';
+require_once __DIR__ . '/includes/class-atai-coverage.php';
+require_once __DIR__ . '/includes/class-atai-api.php';
+require_once __DIR__ . '/includes/class-atai-repairs.php';
+require_once __DIR__ . '/includes/class-atai-site-health-sync.php';
+require_once __DIR__ . '/includes/class-atai-lifecycle.php';
 
-delete_option( 'atai_db_version' );
+ATAI_Lifecycle::uninstall();

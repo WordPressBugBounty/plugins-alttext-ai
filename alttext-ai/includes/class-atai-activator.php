@@ -26,7 +26,7 @@ class ATAI_Activator {
    * @since 1.0.33
    * @access public
    */
-  public static function activate() {
+  public static function activate( $network_wide = false ) {
 
     // Create the database table
     require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-database.php';
@@ -38,7 +38,12 @@ class ATAI_Activator {
       update_option( 'atai_public', ATAI_Utility::is_publicly_accessible() ? 'yes' : 'no' );
     }
 
-    // Set a transient to trigger the setup instruction notice:
-    set_transient( 'atai_show_setup_notice', true, MINUTE_IN_SECONDS );
+    require_once plugin_dir_path( dirname( __FILE__ ) ) . 'includes/class-atai-coverage.php';
+    ( new ATAI_Coverage() )->ensure_scheduled();
+    ATAI_Lifecycle::activated();
+
+    if ( ! $network_wide ) {
+      set_transient( 'atai_activation_redirect', get_current_user_id(), MINUTE_IN_SECONDS );
+    }
   }
 }

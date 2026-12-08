@@ -525,6 +525,10 @@ SQL;
     return get_option( $option_name, $default );
   }
 
+  public static function can_manage() {
+    return current_user_can( self::get_setting( 'atai_admin_capability', 'manage_options' ) );
+  }
+
   /**
    * Fetch API key stored by the plugin.
    *
@@ -553,7 +557,7 @@ SQL;
    */
   public static function supported_model_names() {
     $supported_models = array(
-      null => "Use account default",
+      '' => "Use account default",
       "describe-detailed" => "Elaborated",
       "describe-regular" => "Standard",
       "describe-factual" => "Matter-of-fact",
