@@ -25,6 +25,7 @@ require_once __DIR__ . '/includes/class-atai-coverage.php';
 require_once __DIR__ . '/includes/class-atai-api.php';
 require_once __DIR__ . '/includes/class-atai-repairs.php';
 require_once __DIR__ . '/includes/class-atai-site-health-sync.php';
+require_once __DIR__ . '/includes/class-atai-attachment.php';
 require_once __DIR__ . '/includes/class-atai-lifecycle.php';
 
 ATAI_Lifecycle::uninstall();

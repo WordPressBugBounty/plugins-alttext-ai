@@ -5,7 +5,7 @@ Tags: image alt text, AI,  accessibility, alternative text, image to text
 Requires PHP: 7.4
 Requires at least: 6.0
 Tested up to: 7.2
-Stable tag: 1.11.1
+Stable tag: 1.11.2
 WC requires at least: 3.3
 WC tested up to: 11.3.1
 License: GPLv2 or later
@@ -97,6 +97,9 @@ Added support for SEOPress keywords.
 We now integrate Yoast, AllInOne, and RankMath focus keyphrases for alt text.
 
 == Changelog ==
+
+= 1.11.2 - 2026-12-10 =
+* Fixed: Deleting the plugin from the Plugins screen no longer fails with a critical error.
 
 = 1.11.1 - 2026-12-07 =
 * NEW: Connect your AltText.ai account without copying an API key. Setup shows what a full run of your library will cost before you start.

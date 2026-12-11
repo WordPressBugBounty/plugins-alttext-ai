@@ -1,5 +1,8 @@
 *** AltText.ai Changelog ***
 
+2026-12-10 - version 1.11.2
+* Fixed: Deleting the plugin from the Plugins screen no longer fails with a critical error.
+
 2026-12-07 - version 1.11.1
 * NEW: Connect your AltText.ai account without copying an API key. Setup shows what a full run of your library will cost before you start.
 * NEW: Bulk Generate runs in the background, keeps going after you close the tab, and never charges you twice for the same image.
