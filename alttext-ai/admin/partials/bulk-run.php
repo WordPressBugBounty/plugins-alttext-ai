@@ -74,7 +74,7 @@
     $copy    = array(
       ATAI_Bulk_Run::PAUSE_DEACTIVATED  => __( 'Paused when the plugin was deactivated.', 'alttext-ai' ),
       ATAI_Bulk_Run::PAUSE_DISCONNECTED => __( "Paused because this site isn't connected to AltText.ai. Connect it in AltText.ai Settings, then press Resume run.", 'alttext-ai' ),
-      ATAI_Bulk_Run::PAUSE_STORAGE => __( "This site's database could not safely save the alt text. Ask your host to check database transaction support, then resume. The generated text is saved; retrying won't use another credit.", 'alttext-ai' ),
+      ATAI_Bulk_Run::PAUSE_STORAGE => __( "This site's database could not safely save the alt text. Ask your host to check that WordPress can read its table details and use transactions, then resume. The generated text is saved; retrying won't use another credit.", 'alttext-ai' ),
     );
     $lines[] = $copy[ $reason ] ?? __( 'Paused.', 'alttext-ai' );
   } elseif ( $stalled ) {

@@ -5,9 +5,9 @@ Tags: image alt text, AI,  accessibility, alternative text, image to text
 Requires PHP: 7.4
 Requires at least: 6.0
 Tested up to: 7.2
-Stable tag: 1.11.2
+Stable tag: 1.11.3
 WC requires at least: 3.3
-WC tested up to: 11.3.1
+WC tested up to: 11.4.1
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 Terms of use: https://alttext.ai/terms?utm_source=wp&utm_medium=dl
@@ -97,6 +97,12 @@ Added support for SEOPress keywords.
 We now integrate Yoast, AllInOne, and RankMath focus keyphrases for alt text.
 
 == Changelog ==
+
+= 1.11.3 - 2026-12-22 =
+* Fixed: Bulk Generate now finishes on sites whose database tables don't support transactions, or use an older text encoding.
+* Fixed: Bulk Generate now saves alt text on sites using database index plugins such as Index WP MySQL For Speed.
+* Fixed: On WPML sites, editing alt text in the media pop-up no longer changes the image's other languages.
+* Improved: Tested with WooCommerce 11.4.
 
 = 1.11.2 - 2026-12-10 =
 * Fixed: Deleting the plugin from the Plugins screen no longer fails with a critical error.

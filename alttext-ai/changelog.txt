@@ -1,5 +1,11 @@
 *** AltText.ai Changelog ***
 
+2026-12-22 - version 1.11.3
+* Fixed: Bulk Generate now finishes on sites whose database tables don't support transactions, or use an older text encoding.
+* Fixed: Bulk Generate now saves alt text on sites using database index plugins such as Index WP MySQL For Speed.
+* Fixed: On WPML sites, editing alt text in the media pop-up no longer changes the image's other languages.
+* Improved: Tested with WooCommerce 11.4.
+
 2026-12-10 - version 1.11.2
 * Fixed: Deleting the plugin from the Plugins screen no longer fails with a critical error.
 

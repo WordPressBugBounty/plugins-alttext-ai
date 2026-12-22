@@ -16,7 +16,8 @@ class ATAI_Selection_Plan {
   const SAMPLES        = 5;
   const CHUNK          = 10000;
   const HELD           = "COALESCE(r.meta_value, '') LIKE '%s:11:\"unconfirmed\"%'";
-  const STATE          = "CASE WHEN TRIM(COALESCE(a.meta_value, '')) = '' THEN 'missing' WHEN f.meta_id IS NULL THEN 'legacy_unknown' WHEN f.meta_value = SHA2(a.meta_value, 256) THEN 'plugin' ELSE 'user_alt' END";
+  const NO_TRANSACTIONS = 'no_transactions';
+  const STATE          = "CASE WHEN TRIM(COALESCE(a.meta_value, '')) = '' THEN 'missing' WHEN f.meta_id IS NULL THEN 'legacy_unknown' WHEN f.meta_value = CONVERT(SHA2(CONVERT(a.meta_value USING utf8mb4), 256) USING ascii) THEN 'plugin' ELSE 'user_alt' END";
 
   public $intent;
   public $overwrite;
@@ -241,10 +242,12 @@ class ATAI_Selection_Plan {
     }
     $saving[ $attachment_id ] = true;
     $save = function () use ( $attachment_id, $alt_text ) {
+      wp_cache_delete( $attachment_id, 'post_meta' );
+      // cleared first, so a replacement already under way without a lock fails or is overwritten here
+      update_post_meta( $attachment_id, self::FINGERPRINT, '' );
       if ( null !== $alt_text ) {
         update_post_meta( $attachment_id, '_wp_attachment_image_alt', wp_slash( $alt_text ) );
       }
-      update_post_meta( $attachment_id, self::FINGERPRINT, '' );
       return true;
     };
     try {
@@ -266,6 +269,7 @@ class ATAI_Selection_Plan {
       return $failure;
     }
     if ( 2 !== count( $tables ) || array_filter( $tables, fn( $table ) => 'InnoDB' !== $table->Engine ) ) {
+      $storage->add_data( 2 === count( array_filter( $tables, fn( $table ) => $table->Engine ) ) ? self::NO_TRANSACTIONS : null );
       return $storage;
     }
 
@@ -298,13 +302,14 @@ class ATAI_Selection_Plan {
       if ( ! $post || $wpdb->last_error ) {
         return $failure;
       }
+      $index = self::post_id_index();
       // match core's update lock order before taking the wider post-id gap lock
       foreach ( array( '_wp_attachment_image_alt', self::FINGERPRINT ) as $key ) {
-        if ( false === $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} SET meta_value = meta_value WHERE post_id = %d AND meta_key = %s", $attachment_id, $key ) ) ) {
+        if ( false === $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} {$index} SET meta_value = meta_value WHERE post_id = %d AND meta_key = %s", $attachment_id, $key ) ) ) { // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- key name read from the table
           return $failure;
         }
       }
-      $sql    = $wpdb->prepare( "SELECT meta_id, meta_key, meta_value FROM {$wpdb->postmeta} FORCE INDEX (post_id) WHERE post_id = %d ORDER BY meta_id", $attachment_id );
+      $sql    = $wpdb->prepare( "SELECT meta_id, meta_key, meta_value FROM {$wpdb->postmeta} {$index} WHERE post_id = %d ORDER BY meta_id", $attachment_id ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- key name read from the table
       $locked = $wpdb->get_results( $sql . ' FOR UPDATE', ARRAY_A ); // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- prepared above
       if ( $wpdb->last_error || $locked !== $wpdb->get_results( $sql, ARRAY_A ) || $wpdb->last_error ) { // phpcs:ignore WordPress.DB.PreparedSQL.NotPrepared -- prepared above
         return $failure;
@@ -325,6 +330,105 @@ class ATAI_Selection_Plan {
     }
 
     return $ended ? $result : $failure;
+  }
+
+  /**
+   * Keeps the lock to one attachment's rows; index plugins replace core's post_id key with a primary key that starts with post_id.
+   */
+  private static function post_id_index() {
+    global $wpdb;
+    $keys = (array) $wpdb->get_results( "SHOW INDEX FROM {$wpdb->postmeta} WHERE Column_name = 'post_id' AND Seq_in_index = 1" );
+    // mysql hides a key as invisible and mariadb as ignored, and forcing a hidden one is an error
+    $usable = array_filter( $keys, fn( $key ) => 'NO' !== ( $key->Visible ?? '' ) && 'YES' !== ( $key->Ignored ?? '' ) );
+
+    return $usable ? 'FORCE INDEX (`' . str_replace( '`', '``', reset( $usable )->Key_name ) . '`)' : '';
+  }
+
+  public static function lacks_transactions( $result ) {
+    return is_wp_error( $result ) && self::NO_TRANSACTIONS === $result->get_error_data( 'atai_alt_storage' );
+  }
+
+  /**
+   * Save generated alt text without a transaction: each write lands only if the row still holds what was checked.
+   */
+  public static function swap_generated( $attachment_id, $alt_text, $may_write ) {
+    for ( $try = 0; $try < 3; $try++ ) {
+      $alt  = self::meta_row( $attachment_id, '_wp_attachment_image_alt' );
+      $mark = self::meta_row( $attachment_id, self::FINGERPRINT );
+      if ( false === $alt || false === $mark ) {
+        return 'write_failed';
+      }
+      wp_cache_delete( $attachment_id, 'post_meta' );
+      $verdict = call_user_func( $may_write );
+      if ( true !== $verdict ) {
+        return $verdict;
+      }
+
+      // the fingerprint goes first, so an edit that lands between the two writes never looks like generated text
+      $hash = self::fingerprint( $alt_text );
+      if ( ! self::swap_meta( $attachment_id, self::FINGERPRINT, $mark, $hash ) ) {
+        continue;
+      }
+      if ( self::swap_meta( $attachment_id, '_wp_attachment_image_alt', $alt, $alt_text, $hash ) ) {
+        return true;
+      }
+      if ( (array) $alt === (array) self::meta_row( $attachment_id, '_wp_attachment_image_alt' ) ) {
+        self::unswap_mark( $attachment_id, $mark, $hash );
+      }
+    }
+
+    return 'write_failed';
+  }
+
+  private static function meta_row( $attachment_id, $key ) {
+    global $wpdb;
+    $row = $wpdb->get_row( $wpdb->prepare( "SELECT meta_id, meta_value FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s ORDER BY meta_id LIMIT 1", $attachment_id, $key ) );
+
+    return $wpdb->last_error ? false : $row;
+  }
+
+  private static function swap_meta( $attachment_id, $key, $row, $value, $mark = null ) {
+    global $wpdb;
+    if ( $value !== sanitize_meta( $key, $value, 'post' ) || $value !== $wpdb->strip_invalid_text_for_column( $wpdb->postmeta, 'meta_value', $value ) ) {
+      return false;
+    }
+    if ( $row && (string) $row->meta_value === $value ) {
+      return true;
+    }
+    $filtered = apply_filters( 'update_post_metadata', null, $attachment_id, $key, $value, '' );
+    if ( null === $filtered && ! $row ) {
+      $filtered = apply_filters( 'add_post_metadata', null, $attachment_id, $key, $value, false );
+    }
+    if ( null !== $filtered ) {
+      wp_cache_delete( $attachment_id, 'post_meta' );
+      return get_post_meta( $attachment_id, $key, true ) === $value;
+    }
+
+    // saving in the media pop-up clears the fingerprint even when the text stays the same
+    $marked = null === $mark ? '' : $wpdb->prepare( "JOIN {$wpdb->postmeta} f ON f.post_id = %d AND f.meta_key = %s AND f.meta_value = %s", $attachment_id, self::FINGERPRINT, $mark );
+    // one statement each, which a table without transactions still runs to completion before any other write
+    if ( $row ) {
+      do_action( 'update_post_meta', $row->meta_id, $attachment_id, $key, $value );
+      $done = $wpdb->query( $wpdb->prepare( "UPDATE {$wpdb->postmeta} m {$marked} SET m.meta_value = %s WHERE m.meta_id = %d AND m.meta_key = %s AND SHA2(CONVERT(COALESCE(m.meta_value, '') USING utf8mb4), 256) = SHA2(CONVERT(%s USING utf8mb4), 256)", $value, $row->meta_id, $key, (string) $row->meta_value ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $marked is prepared above
+    } else {
+      do_action( 'add_post_meta', $attachment_id, $key, $value );
+      $done = $wpdb->query( $wpdb->prepare( "INSERT INTO {$wpdb->postmeta} (post_id, meta_key, meta_value) SELECT %d, %s, %s FROM {$wpdb->posts} p {$marked} WHERE p.ID = %d AND NOT EXISTS (SELECT 1 FROM {$wpdb->postmeta} WHERE post_id = %d AND meta_key = %s) LIMIT 1", $attachment_id, $key, $value, $attachment_id, $attachment_id, $key ) ); // phpcs:ignore WordPress.DB.PreparedSQL.InterpolatedNotPrepared -- $marked is prepared above
+    }
+    $meta_id = $row ? $row->meta_id : $wpdb->insert_id;
+    wp_cache_delete( $attachment_id, 'post_meta' );
+    if ( 1 !== $done ) {
+      return false;
+    }
+    do_action( $row ? 'updated_post_meta' : 'added_post_meta', $meta_id, $attachment_id, $key, $value );
+
+    return true;
+  }
+
+  private static function unswap_mark( $attachment_id, $mark, $hash ) {
+    global $wpdb;
+    $ours = array( 'post_id' => $attachment_id, 'meta_key' => self::FINGERPRINT, 'meta_value' => $hash );
+    $mark ? $wpdb->update( $wpdb->postmeta, array( 'meta_value' => $mark->meta_value ), $ours ) : $wpdb->delete( $wpdb->postmeta, $ours );
+    wp_cache_delete( $attachment_id, 'post_meta' );
   }
 
   public static function cost( $mime ) {

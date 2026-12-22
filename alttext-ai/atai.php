@@ -15,7 +15,7 @@
  * Plugin Name:       AltText.ai
  * Plugin URI:        https://alttext.ai/product
  * Description:       Automatically generate image alt text with AltText.ai.
- * Version:           1.11.2
+ * Version:           1.11.3
  * Author:            AltText.ai
  * Author URI:        https://alttext.ai
  * License:           GPL-2.0+
@@ -26,7 +26,7 @@
  * Requires at least: 6.0
  * Tested up to:      7.2
  * WC requires at least: 3.3
- * WC tested up to:   11.3.1
+ * WC tested up to:   11.4.1
  */
 
 // If this file is called directly, abort.
@@ -37,7 +37,7 @@ if ( ! defined( 'WPINC' ) ) {
 /**
  * Current plugin version.
  */
-define( 'ATAI_VERSION', '1.11.2' );
+define( 'ATAI_VERSION', '1.11.3' );
 
 /**
  * Constant to save the value of the plugin path.

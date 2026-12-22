@@ -361,6 +361,9 @@ class ATAI_Attachment {
       return true;
     };
     $saved = $may_write ? ATAI_Selection_Plan::with_alt_lock( $attachment_id, $write ) : $write();
+    if ( ATAI_Selection_Plan::lacks_transactions( $saved ) ) {
+      $saved = ATAI_Selection_Plan::swap_generated( $attachment_id, $alt_text, fn() => call_user_func( $may_write, $attachment_id, $alt_text, $response ) );
+    }
     if ( true !== $saved ) {
       return is_wp_error( $saved ) ? ( 'atai_alt_storage' === $saved->get_error_code() ? 'write_unavailable' : 'write_failed' ) : $saved;
     }
@@ -399,8 +402,15 @@ class ATAI_Attachment {
    * @param int $attachment_id Attachment ID.
    */
   public function forget_generated_on_modal_edit( $attachment_id ) {
-    if ( wp_doing_ajax() && isset( $_REQUEST['changes']['alt'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- core verified the save-attachment nonce
-      ATAI_Selection_Plan::mark_human( $attachment_id, wp_strip_all_tags( wp_unslash( $_REQUEST['changes']['alt'] ), true ) );
+    if ( ! wp_doing_ajax() || ! isset( $_REQUEST['changes']['alt'], $_REQUEST['id'] ) ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- core verified the save-attachment nonce
+      return;
+    }
+    $alt = wp_strip_all_tags( wp_unslash( $_REQUEST['changes']['alt'] ), true ); // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- as above
+    if ( absint( $_REQUEST['id'] ) === (int) $attachment_id ) { // phpcs:ignore WordPress.Security.NonceVerification.Recommended -- as above
+      ATAI_Selection_Plan::mark_human( $attachment_id, $alt );
+    } elseif ( '' !== $alt && wp_strip_all_tags( get_post_meta( $attachment_id, '_wp_attachment_image_alt', true ), true ) === $alt && 'plugin' !== ATAI_Selection_Plan::state( $attachment_id ) ) {
+      // wpml saves the other languages in the same request, copying this text only into blank ones
+      ATAI_Selection_Plan::mark_human( $attachment_id );
     }
   }
 
@@ -1332,12 +1342,16 @@ SQL;
     }
 
     // finalize and recovery claim under the same lock before making an api call
-    return true === ATAI_Selection_Plan::with_alt_lock( $attachment_id, function () use ( $attachment_id ) {
+    $claim   = function () use ( $attachment_id ) {
       if ( ! delete_post_meta( $attachment_id, self::PENDING_UPLOAD_META ) ) {
         return null;
       }
       return $this->can_generate_for_finalized_upload( $attachment_id ) ? true : null;
-    } );
+    };
+    $claimed = ATAI_Selection_Plan::with_alt_lock( $attachment_id, $claim );
+
+    // only one request can delete the marker, so the claim holds without a transaction too
+    return true === ( ATAI_Selection_Plan::lacks_transactions( $claimed ) ? $claim() : $claimed );
   }
 
   public function generate_after_client_upload( $response, $handler, $request ) {
