@@ -432,6 +432,10 @@ class ATAI_Settings {
     add_option( 'atai_woo_marketplace', file_exists($woo_filepath) ? 'yes' : 'no' );
 
     $this->load_account();
+    if ( ATAI_Utility::get_api_key() ) {
+      // a site added in AltText.ai after the plugin was connected would otherwise wait for the daily refresh
+      ( new ATAI_Site_Health() )->refresh_soon();
+    }
     require plugin_dir_path( dirname( __FILE__ ) ) . 'admin/partials/settings.php';
   }
 

@@ -1,5 +1,8 @@
 *** AltText.ai Changelog ***
 
+2026-12-28 - version 1.11.4
+* Improved: A site you add in AltText.ai after connecting the plugin is now verified within minutes of opening the plugin's settings.
+
 2026-12-22 - version 1.11.3
 * Fixed: Bulk Generate now finishes on sites whose database tables don't support transactions, or use an older text encoding.
 * Fixed: Bulk Generate now saves alt text on sites using database index plugins such as Index WP MySQL For Speed.
