@@ -45,7 +45,7 @@
     'address_mismatch' => array( __( "We couldn't connect because this site's address didn't match.", 'alttext-ai' ), __( 'If WordPress lives in a subfolder or uses a custom admin path, paste your API key instead.', 'alttext-ai' ) ),
   );
   $usage_copy = __( "Sends your setup steps and when the plugin is activated, deactivated or uninstalled, with your plan and any reason you give. Linked to your AltText.ai account, so we may email the account owner after you deactivate. Never your images. Turning this off sends a final opt-out event, retried if needed, to stop pending follow-up.", 'alttext-ai' );
-  $readme_url = plugin_dir_url( ATAI_PLUGIN_FILE ) . 'README.txt';
+  $privacy_url = plugin_dir_url( ATAI_PLUGIN_FILE ) . 'PRIVACY.txt';
   $primary    = 'atai-button blue atai-min-h-11 atai-px-5 atai-text-base';
   $secondary  = 'atai-button white atai-min-h-11 atai-px-5 atai-text-base';
   $view       = $this->visible_account();
@@ -169,7 +169,7 @@
         <input type="checkbox" id="atai-usage-data" name="atai_usage_data" value="yes" class="!atai-mx-0 !atai-mb-0 !atai-mt-1 !atai-size-4 atai-shrink-0 atai-rounded atai-border-gray-500 atai-text-primary-600 focus-visible:atai-ring-2 focus-visible:atai-ring-primary-500" aria-describedby="atai-usage-data-description" data-atai-pref <?php checked( ATAI_Connect_Service::usage_data_enabled() ); ?>>
         <div class="atai-text-sm atai-leading-6">
           <label for="atai-usage-data" class="atai-font-medium atai-text-gray-900"><?php esc_html_e( 'Share setup and plugin activity with AltText.ai', 'alttext-ai' ); ?></label>
-          <p id="atai-usage-data-description" class="atai-m-0 atai-text-sm atai-leading-6 atai-text-gray-500"><?php echo esc_html( $usage_copy ); ?> <a class="atai-text-primary-700 hover:atai-text-primary-800" href="<?php echo esc_url( $readme_url ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'What we collect', 'alttext-ai' ); ?></a></p>
+          <p id="atai-usage-data-description" class="atai-m-0 atai-text-sm atai-leading-6 atai-text-gray-500"><?php echo esc_html( $usage_copy ); ?> <a class="atai-text-primary-700 hover:atai-text-primary-800" href="<?php echo esc_url( $privacy_url ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'What we collect', 'alttext-ai' ); ?></a></p>
           <?php echo ATAI_Settings::render_partial( 'usage-sharing-status.php', array() ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- the partial escapes its own output ?>
           <p class="atai-m-0 atai-mt-1 atai-font-medium atai-text-rose-700" data-atai-pref-status hidden role="alert">
             <?php esc_html_e( "Couldn't save this choice.", 'alttext-ai' ); ?>

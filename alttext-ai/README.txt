@@ -1,69 +1,52 @@
-=== Alt Text AI - Automatically generate image alt text for SEO and accessibility  ===
+=== AltText.ai – AI Alt Text Generator | Automatically Generate Image Alt Text for SEO & Accessibility ===
 Contributors: alttextai,junaidkbr
 Donate link: https://alttext.ai/?utm_source=wp&utm_medium=dl
-Tags: image alt text, AI,  accessibility, alternative text, image to text
+Tags: alt text, alt text generator, image alt text, image seo, accessibility
 Requires PHP: 7.4
 Requires at least: 6.0
 Tested up to: 7.2
-Stable tag: 1.11.4
+Stable tag: 1.11.6
 WC requires at least: 3.3
 WC tested up to: 11.4.1
 License: GPLv2 or later
 License URI: http://www.gnu.org/licenses/gpl-2.0.html
 Terms of use: https://alttext.ai/terms?utm_source=wp&utm_medium=dl
 
-Automatically sets the descriptive alt text of your images. Boosts your SEO and accessibility.
+Automatically generate descriptive alt text for your images, on upload or in bulk. 25 images free, no credit card.
 
 == Description ==
 
-AltText.ai automatically generates alt text for your images.
+AltText.ai is an AI alt text generator that automatically generates alt text for your WordPress images.
 
 **Automatic:** Every uploaded image is analyzed and alt text is automatically added to the image properties.
 
-**Supports Multiple Formats:** Handles JPG, PNG, WebP, SVG, and AVIF images for comprehensive coverage across modern image formats.
+**Bulk Actions:** Use our Bulk Generate tool or bulk action dropdown to add alt text to existing images in your library. You can close the tab while it runs.
 
-**Optimized SEO for WooCommerce:** Our Ecommerce Vision system intelligently includes your product name in the generated alt text.
+**WooCommerce:** Our Ecommerce Vision system includes your product name in the generated alt text.
 
-**Keyword-rich alt text:** Seamlessly integrates focus keyphrases from popular SEO plugins, including **Yoast SEO, Rank Math, All in One SEO, SEOPress, The SEO Framework, SmartCrawl, and Squirrly SEO**, ensuring natural language optimization.
+**Image SEO optimization:** Uses focus keyphrases from Yoast SEO, Rank Math, All in One SEO, SEOPress, The SEO Framework, SmartCrawl, and Squirrly SEO.
 
-**Final Pass:** Run your own prompt on the generated alt text to control its final wording.
+**Accessibility:** Alt text (also called alternative text, alt tags or the alt attribute) is what a screen reader reads for each image.
 
 **Multiple Languages:** Over 130 languages for alternative text. Support for WPML and Polylang translations.
 
-**Bulk Actions:** Use our Bulk Generate tool or bulk action dropdown to add alt text to existing images in your library.
+**Final Pass:** Run your own prompt on the generated alt text to control its final wording.
 
-**WP-CLI Support:** Automate alt text generation from the command line with `wp alttext generate`. Perfect for developers, agencies, and automated workflows.
+**Supports Multiple Formats:** Handles JPG, PNG, GIF, WebP and BMP images. AVIF and SVG need a paid plan or credit purchase.
+
+**WP-CLI Support:** Generate alt text from the command line with `wp alttext generate`. Good for automated workflows.
 
 **Review and Edit:** See what was processed and manually edit the generated alt text if desired.
 
-**Try for FREE:** No credit card needed to start on a trial plan.
+**Try for FREE:** 25 free images. No credit card needed to start on a trial plan.
 
-**External service:** This plugin relies on the AltText.ai API (https://alttext.ai/?utm_source=wp&utm_medium=dl) to generate alt text. When generating alt text, your image and your site's URL are sent to the AltText.ai API. See the [terms of use](https://alttext.ai/terms?utm_source=wp&utm_medium=dl) and [privacy policy](https://alttext.ai/privacy?utm_source=wp&utm_medium=dl).
+== External services and privacy ==
 
-== What we collect ==
+This plugin uses AltText.ai to write alt text. We receive your images, your site's URL, and any product name, keyphrases or prompt you use. Connecting also sends your name and email to set up your account.
 
-* Sent only if you opt in: setup steps, and activation, reactivation, deactivation and uninstall events, with your plan and any deactivation reason or comment.
-* Each event also carries an installation ID and event number, the site URL, environment, timestamp, your consent setting and the plugin version.
-* Events are linked to your AltText.ai account. After a deactivation we may email the account owner once.
-* Never sent: image contents, alt text, WordPress user IDs or other users' details.
-* Never opted in: no automatic activity reports are sent, and Skip & deactivate sends no deactivation report.
-* Turning reporting off sends one final consent-withdrawal event with your installation ID, event number, site URL, environment and timestamp to stop pending follow-up. It may be retried until received.
-* A deactivation survey you submit is always sent. When reporting is off, it includes the site URL, environment and timestamp but no installation ID.
-* Change it any time in Settings → Technical.
+Connected sites check in regularly to see which features are on. Beta features are off by default and may load a script on your pages. Usage data is only sent if you opt in.
 
-== External services ==
-
-* Connect: clicking Connect to AltText.ai sends you to https://alttext.ai/connect/wordpress/new with your site URL, the address to return to, and your WordPress first name, last name and email address, so a new account can be filled in for you. When you return, the plugin sends the one-time code and your site URL to https://alttext.ai/api/v1/integrations/wordpress/exchange to get your API key. If usage data sharing is on, both steps also send the installation ID.
-
-Accessibility fixes are off unless AltText.ai turns them on for your verified site. Until then the plugin loads no script on your pages.
-
-* Settings sync: a connected site asks https://alttext.ai/api/v1/site_health/installation_credential whether fixes are available for it, hourly at first and once a day after AltText.ai answers no, sending your API key, the site URL and an ID the plugin makes for fixing. When they are, it gets a credential for this site, and every hour it reads this site's fix settings from https://alttext.ai/api/v1/site_health/delivery and reports the plugin version, the fixing script version, whether you paused fixes here, whether the plugin is active, deactivated or uninstalled, and the time. Deactivating or uninstalling the plugin sends that report once, even when usage data sharing is off.
-* Image alt text: when the settings sync reports alt text waiting for images on this site, the plugin reads the list from https://alttext.ai/api/v1/site_health/source_writes (an image address and its alt text for each), saves the text on the matching Media Library image when that image's alt text is empty or was written by this plugin, and reports one result for each image to the same address: saved, already in place, saved with different text, image not found, or failed. If the image already has alt text that someone else wrote, the plugin leaves it as it is and sends that current alt text to AltText.ai with the result. Nothing is read or saved while fixes are paused on this site.
-* The fixing script: when fixes are on, the plugin adds its bundled script, public/js/alttext-repairs.js, to your pages. In visitors' browsers it fetches this site's fix list from https://ujs.alttext.ai/r/ (a small pointer file and the list it names). No visitor data goes with those requests beyond the ordinary network details every request carries, such as the IP address and browser user agent.
-* Error reports: if the script hits an error it sends one report with this site's public key, the script version, a reason code and the browser family. Never page content, cookies or the page address.
-* Missed fixes: when a page has no fixes yet, the script may send one bounded request with the public key, the fix list version and the page path, without the query string, page content or cookies, so AltText.ai can check that page.
-* Requests from visitors' browsers send no referrer.
-* Terms: https://alttext.ai/terms?utm_source=wp&utm_medium=dl. Privacy: https://alttext.ai/privacy?utm_source=wp&utm_medium=dl.
+[Terms](https://alttext.ai/terms?utm_source=wp&utm_medium=dl) | [Privacy policy](https://alttext.ai/privacy?utm_source=wp&utm_medium=dl)
 
 == Demo Video ==
 https://youtu.be/LpMXPbMds4U
@@ -71,23 +54,67 @@ https://youtu.be/LpMXPbMds4U
 == Installation ==
 
 1. **Visit** Plugins > Add New
-2. **Search** for "Alt Text AI"
-3. **Install and Activate** Alt Text AI from your Plugins page
+2. **Search** for "AltText.ai"
+3. **Install and Activate** AltText.ai from your Plugins page
 4. **Connect** your account: after activation the plugin opens its setup screen. Click **Connect to AltText.ai**. If you left setup, open AltText.ai in your WordPress admin menu and click **Continue setup** first.
 5. **Sign in** or create a free account on [alttext.ai](https://alttext.ai/solutions/wordpress?utm_source=wp&utm_medium=dl) and you'll be sent back to WordPress, connected. An API key still works too: paste it in the setup screen or on the Settings page.
 6. **Upload** an image to have alt text generated automatically!
 
 == Frequently Asked Questions ==
 
+= Is the plugin free? =
+
+Free to install, with 25 free credits on a new account and no credit card. After that it's a monthly plan, a yearly plan or a one-time credit pack. 1 credit per image. AVIF and SVG are 2 credits and need a paid plan or credit purchase.
+
+= Do I need an API key? =
+
+No. Click Connect to AltText.ai and sign in. Pasting an API key on the Settings page still works too.
+
+= How do I add alt text to images already in my Media Library? =
+
+AltText.ai > Bulk Generate. You'll see how many images are missing alt text, and the credits needed, before you start.
+
+= Will it overwrite my existing alt text? =
+
+Not by default. "Overwrite existing alt text" is off, under Processing options. Turn it on and you also get "Don't overwrite alt text I edited by hand", which is already checked.
+
+= Does it work with WooCommerce? =
+
+Yes, product images get the product name in their alt text.
+
+= Which SEO plugins are supported? =
+
+Yoast SEO, Rank Math, All in One SEO, SEOPress, The SEO Framework, SmartCrawl, Squirrly SEO.
+
+= Does it work with Elementor or Divi? =
+
+Yes, both. YOOtheme too.
+
+= Which languages? =
+
+130+. With WPML or Polylang, each translation of an image is 1 more credit.
+
+= What happens to my images? =
+
+Sent to AltText.ai, processed, then deleted. We keep the image URL and the alt text in your account.
+
+= Does this make my site WCAG or ADA compliant? =
+
+No plugin can promise that, alt text is only one of the requirements.
+
+= If I uninstall, do I lose the alt text? =
+
+No, it's saved in your Media Library.
+
 See [our FAQ](https://alttext.ai/support?utm_source=wp&utm_medium=dl) for answers to our most common questions.
 
 == Screenshots ==
 
-1. Alt Text is automatically added when you upload an image.
-2. WooCommerce product images have alt text optimized with the product name.
-3. Add your API key on the settings page. You will see your current plan and usage.
-4. The Bulk Update tool can be used to generate alt text for images already in your library.
-5. Use the History page to review the generated alt text.
+1. Alt text is automatically added to the images you upload.
+2. Use Bulk Generate to add alt text to images already in your library. It keeps going after you leave the page.
+3. Use the History page to review and edit the generated alt text.
+4. WooCommerce product images have alt text that includes the product name.
+5. Connect your AltText.ai account to get started. No API key to copy.
 
 == Upgrade Notice ==
 = 1.0.31 =
@@ -97,6 +124,12 @@ Added support for SEOPress keywords.
 We now integrate Yoast, AllInOne, and RankMath focus keyphrases for alt text.
 
 == Changelog ==
+
+= 1.11.6 - 2026-12-30 =
+* Changed: Shorter privacy section on the plugin page. The plugin itself works the same.
+
+= 1.11.5 - 2026-12-29 =
+* Improved: Updated the plugin page with new screenshots, answers to common questions and a clearer description.
 
 = 1.11.4 - 2026-12-28 =
 * Improved: A site you add in AltText.ai after connecting the plugin is now verified within minutes of opening the plugin's settings.

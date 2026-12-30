@@ -473,7 +473,7 @@
                 <label for="atai_usage_data" class="<?php echo esc_attr( $check_label ); ?>"><?php esc_html_e( 'Share setup and plugin activity with AltText.ai', 'alttext-ai' ); ?></label>
                 <p id="atai_usage_data_description" class="atai-m-0 atai-text-sm atai-leading-6 atai-text-gray-600">
                   <?php esc_html_e( 'Sends your setup steps and when the plugin is activated, deactivated or uninstalled, with your plan and any reason you give. Linked to your AltText.ai account, so we may email the account owner after you deactivate. Never your images. Turning this off sends a final opt-out event, retried if needed, to stop pending follow-up.', 'alttext-ai' ); ?>
-                  <a class="<?php echo esc_attr( $link_class ); ?>" href="<?php echo esc_url( plugin_dir_url( ATAI_PLUGIN_FILE ) . 'README.txt' ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'What we collect', 'alttext-ai' ); ?></a>
+                  <a class="<?php echo esc_attr( $link_class ); ?>" href="<?php echo esc_url( plugin_dir_url( ATAI_PLUGIN_FILE ) . 'PRIVACY.txt' ); ?>" target="_blank" rel="noopener noreferrer"><?php esc_html_e( 'What we collect', 'alttext-ai' ); ?></a>
                 </p>
                 <?php echo ATAI_Settings::render_partial( 'usage-sharing-status.php', array() ); // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- the partial escapes its own output ?>
               </div>

@@ -1,0 +1,27 @@
+AltText.ai plugin: what we collect and which services it contacts
+
+== What we collect ==
+
+* Sent only if you opt in: setup steps, and activation, reactivation, deactivation and uninstall events, with your plan and any deactivation reason or comment.
+* Each event also carries an installation ID and event number, the site URL, environment, timestamp, your consent setting and the plugin version.
+* Events are linked to your AltText.ai account. After a deactivation we may email the account owner once.
+* Never sent: image contents, alt text, WordPress user IDs or other users' details.
+* Never opted in: no automatic activity reports are sent, and Skip & deactivate sends no deactivation report.
+* Turning reporting off sends one final consent-withdrawal event with your installation ID, event number, site URL, environment and timestamp to stop pending follow-up. It may be retried until received.
+* A deactivation survey you submit is always sent. When reporting is off, it includes the site URL, environment and timestamp but no installation ID.
+* Change it any time in Settings > Technical.
+
+== External services ==
+
+* Alt text: when you generate alt text, your image and your site's URL are sent to the AltText.ai API, along with any product name, keyphrases or prompt you use.
+* Connect: clicking Connect to AltText.ai sends you to https://alttext.ai/connect/wordpress/new with your site URL, the address to return to, and your WordPress first name, last name and email address, so a new account can be filled in for you. When you return, the plugin sends the one-time code and your site URL to https://alttext.ai/api/v1/integrations/wordpress/exchange to get your API key. If usage data sharing is on, both steps also send the installation ID.
+
+Accessibility fixes are off unless AltText.ai turns them on for your verified site. Until then the plugin loads no script on your pages.
+
+* Settings sync: a connected site asks https://alttext.ai/api/v1/site_health/installation_credential whether fixes are available for it, hourly at first and once a day after AltText.ai answers no, sending your API key, the site URL and an ID the plugin makes for fixing. When they are, it gets a credential for this site, and every hour it reads this site's fix settings from https://alttext.ai/api/v1/site_health/delivery and reports the plugin version, the fixing script version, whether you paused fixes here, whether the plugin is active, deactivated or uninstalled, and the time. Deactivating or uninstalling the plugin sends that report once, even when usage data sharing is off.
+* Image alt text: when the settings sync reports alt text waiting for images on this site, the plugin reads the list from https://alttext.ai/api/v1/site_health/source_writes (an image address and its alt text for each), saves the text on the matching Media Library image when that image's alt text is empty or was written by this plugin, and reports one result for each image to the same address: saved, already in place, saved with different text, image not found, or failed. If the image already has alt text that someone else wrote, the plugin leaves it as it is and sends that current alt text to AltText.ai with the result. Nothing is read or saved while fixes are paused on this site.
+* The fixing script: when fixes are on, the plugin adds its bundled script, public/js/alttext-repairs.js, to your pages. In visitors' browsers it fetches this site's fix list from https://ujs.alttext.ai/r/ (a small pointer file and the list it names). No visitor data goes with those requests beyond the ordinary network details every request carries, such as the IP address and browser user agent.
+* Error reports: if the script hits an error it sends one report with this site's public key, the script version, a reason code and the browser family. Never page content, cookies or the page address.
+* Missed fixes: when a page has no fixes yet, the script may send one bounded request with the public key, the fix list version and the page path, without the query string, page content or cookies, so AltText.ai can check that page.
+* Requests from visitors' browsers send no referrer.
+* Terms: https://alttext.ai/terms. Privacy: https://alttext.ai/privacy.

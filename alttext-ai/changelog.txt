@@ -1,5 +1,11 @@
 *** AltText.ai Changelog ***
 
+2026-12-30 - version 1.11.6
+* Changed: Shorter privacy section on the plugin page. The plugin itself works the same.
+
+2026-12-29 - version 1.11.5
+* Improved: Updated the plugin page with new screenshots, answers to common questions and a clearer description.
+
 2026-12-28 - version 1.11.4
 * Improved: A site you add in AltText.ai after connecting the plugin is now verified within minutes of opening the plugin's settings.
 
